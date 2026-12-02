@@ -108,6 +108,14 @@ float4 fs_main(vs_output input) {
   int s = int(input.shape + 0.5);
   float sd = 0.0;
 
+  if (s == 8) {
+    // NTL food sprite: radial gradient alpha 1 -> 0.2 at 99% -> 0 at the rim.
+    float r = length(u);
+    float al = r < 0.99 ? 1.0 - 0.8 * r / 0.99
+                        : (r < 1.0 ? 0.2 * (1.0 - (r - 0.99) / 0.01) : 0.0);
+    return float4(input.color.rgb, input.color.a * al);
+  }
+
   if (s == 0) {
     sd = length(p) - 0.95;
   } else if (s == 1) {

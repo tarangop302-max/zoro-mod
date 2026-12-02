@@ -219,6 +219,26 @@ void redraw(tenv* env) {
         float fy =
             mhh2 + gdata->data.gsc * (fo->ry - gdata->data.view_yy) - d * 0.5;
 
+        if (gdata->data.ntl_render) {
+          /* NTL food: sprite index = floor(17 * gsc * sz / 16.5), radial
+             gradient radius .65 * (2.8 + index), scaled by the grow-in
+             factor, drawn additively with the fade as alpha. */
+          float k = floorf(17.0f * gdata->data.gsc * fo->sz / 16.5f);
+          if (k < 0) k = 0;
+          if (k > 16) k = 16;
+          float nr = 0.65f * (2.8f + k) * fo->rad;
+          float dd = nr * 2.0f;
+          float nx = mww2 + gdata->data.gsc * (fo->rx - gdata->data.view_xx) -
+                     dd * 0.5f;
+          float ny = mhh2 + gdata->data.gsc * (fo->ry - gdata->data.view_yy) -
+                     dd * 0.5f;
+          fd_renderer_push(usr->r->fdr,
+                           &(fd_instance){{nx, ny, dd},
+                                          (vec4s){c.r, c.g, c.b, fo->fr},
+                                          0.0f, 8.0f, 0.0f, 0.0f});
+          continue;
+        }
+
         fd_renderer_push(usr->r->fdr,
                          &(fd_instance){{fx, fy, d},
                                         (vec4s){c.r, c.g, c.b, fo->fr},
@@ -247,6 +267,26 @@ void redraw(tenv* env) {
             mww2 + gdata->data.gsc * (fo->rx - gdata->data.view_xx) - d * 0.5;
         float fy =
             mhh2 + gdata->data.gsc * (fo->ry - gdata->data.view_yy) - d * 0.5;
+
+        if (gdata->data.ntl_render) {
+          /* NTL food: sprite index = floor(17 * gsc * sz / 16.5), radial
+             gradient radius .65 * (2.8 + index), scaled by the grow-in
+             factor, drawn additively with the fade as alpha. */
+          float k = floorf(17.0f * gdata->data.gsc * fo->sz / 16.5f);
+          if (k < 0) k = 0;
+          if (k > 16) k = 16;
+          float nr = 0.65f * (2.8f + k) * fo->rad;
+          float dd = nr * 2.0f;
+          float nx = mww2 + gdata->data.gsc * (fo->rx - gdata->data.view_xx) -
+                     dd * 0.5f;
+          float ny = mhh2 + gdata->data.gsc * (fo->ry - gdata->data.view_yy) -
+                     dd * 0.5f;
+          fd_renderer_push(usr->r->fdr,
+                           &(fd_instance){{nx, ny, dd},
+                                          (vec4s){c.r, c.g, c.b, fo->fr},
+                                          0.0f, 8.0f, 0.0f, 0.0f});
+          continue;
+        }
 
         fd_renderer_push(usr->r->fdr,
                          &(fd_instance){{fx, fy, d},
@@ -467,7 +507,8 @@ void redraw(tenv* env) {
         float wwk = 0;
         float nkr = 0;
         float msl = o->msl;
-        float mct = 6 / (mode->qsm * o->sep / 6.0f);
+        float mct = 6 / ((gdata->data.ntl_render ? 1.0f : mode->qsm) *
+                         o->sep / 6.0f);
         /* Vlither textured spaces body segments 7:6 wider than the other
          * modes (same ratio NTL's "NTL textured" uses), so fewer
          * segments are drawn per snake. */
@@ -773,6 +814,13 @@ void redraw(tenv* env) {
           o->wehang = o->ang;
 
         float shsz = gdata->data.gsc * lsz * 1.5f;
+        /* NTL renderer: textured / orb modes draw NTL's way (orb atlas cells,
+           ring shadows under the whole body). */
+        const bool ntl_orb =
+            gdata->data.ntl_render && usr->r && usr->r->orb_atlas &&
+            (mode->render_mode == RENDER_MODE_TEXTURE ||
+             mode->render_mode == RENDER_MODE_VLITHER_TEXTURED ||
+             mode->render_mode == RENDER_MODE_ORB);
         a *= a;
 
         float om = 0;
@@ -830,8 +878,8 @@ void redraw(tenv* env) {
                            ribbon_half_w + outline_w);
         }
 
-        if (mode->render_mode == RENDER_MODE_TEXTURE ||
-            mode->render_mode == RENDER_MODE_VLITHER_TEXTURED) {
+        if (!ntl_orb && (mode->render_mode == RENDER_MODE_TEXTURE ||
+            mode->render_mode == RENDER_MODE_VLITHER_TEXTURED)) {
           float shadow_strength = 0.25f;
 
           if (render_shadows) {
@@ -995,16 +1043,49 @@ void redraw(tenv* env) {
           }
           if (flatten_snake)
             push_body_ribbon(usr->r->bpr, gdata, bp, mww2, mhh2, ribbon_half_w);
-        } else if (mode->render_mode == RENDER_MODE_SOLID ||
+        } else if (ntl_orb || mode->render_mode == RENDER_MODE_SOLID ||
                    mode->render_mode == RENDER_MODE_ORB) {
           float skinless_a = skin_alpha;
           bool ribbon_snake = skinless_a < 1.0f;
           /* Orb mode draws each segment from the orb atlas. Transparent
            * skins (ribbon) and assist-white snakes keep plain colour. */
-          const bool orb_tex_ok = mode->render_mode == RENDER_MODE_ORB &&
+          const bool orb_tex_ok = (ntl_orb || mode->render_mode == RENDER_MODE_ORB) &&
                                   usr->r && usr->r->orb_atlas &&
                                   !ribbon_snake && !assist_force_white;
-          if (render_shadows) {
+          /* NTL draws every body part's ring shadow first (tail to head),
+             then the parts. Vlither-style shadows are skipped in that case. */
+          const bool ntl_shadow_pass = ntl_orb && orb_tex_ok && render_shadows;
+          if (ntl_shadow_pass) {
+            const float u = gdata->data.gsc * lsz;
+            for (j = bp - 1; j >= 0; j--) {
+              if (gdata->data.pbu[(int)j] < 1) continue;
+              float fix = ((gdata->data.pbx[(int)j] - gdata->data.view_xx) *
+                           gdata->data.gsc) + mww2;
+              float fiy = ((gdata->data.pby[(int)j] - gdata->data.view_yy) *
+                           gdata->data.gsc) + mhh2;
+              float s52 = u * 52.0f / 16.0f;
+              bp_renderer_push(usr->r->bpr,
+                               &(bp_instance){.circle = {fix - s52 * 0.5f,
+                                                         fiy - s52 * 0.5f,
+                                                         s52, 0.0f},
+                                              .uv_rect = gdata->cg_uvs[BLANK_UV],
+                                              .color = {0, 0, 0, a},
+                                              .shape = {0, 7}});
+              if (j < 9) {
+                float s62 = u * 62.0f / 16.0f;
+                bp_renderer_push(usr->r->bpr,
+                                 &(bp_instance){.circle = {fix - s62 * 0.5f,
+                                                           fiy - s62 * 0.5f,
+                                                           s62, 0.0f},
+                                                .uv_rect = gdata->cg_uvs[BLANK_UV],
+                                                .color = {0, 0, 0,
+                                                          a * (1.0f - j / 9.0f)},
+                                                .shape = {0, 8}});
+              }
+            }
+          }
+          const bool body_shadows = render_shadows && !ntl_shadow_pass;
+          if (body_shadows) {
 
             int start = bp >= 4 ? bp - 4 : 0;
             for (j = start; j < bp; j++) {
@@ -1035,7 +1116,7 @@ void redraw(tenv* env) {
                 px = gdata->data.pbx[(int)j];
                 py = gdata->data.pby[(int)j];
 
-                if (j >= 4 && render_shadows) {
+                if (j >= 4 && body_shadows) {
                   k = j - 4;
                   if (gdata->data.pbu[(int)k] == 2) {
                     ox = tx;
@@ -1100,7 +1181,7 @@ void redraw(tenv* env) {
                 px = gdata->data.pbx[(int)j];
                 py = gdata->data.pby[(int)j];
 
-                if (j >= 4 && render_shadows) {
+                if (j >= 4 && body_shadows) {
                   k = j - 4;
                   if (gdata->data.pbu[(int)k] == 2) {
                     ox = tx;
@@ -1171,7 +1252,7 @@ void redraw(tenv* env) {
            * smooth, plain tube the transparent skin uses), even when fully
            * opaque, so there are no circle-per-point scallops/segments. */
           bool ribbon_snake = true;
-          if (render_shadows) {
+          if (body_shadows) {
 
             int start = bp >= 4 ? bp - 4 : 0;
             for (j = start; j < bp; j++) {
@@ -1257,7 +1338,7 @@ void redraw(tenv* env) {
                 px = gdata->data.pbx[(int)j];
                 py = gdata->data.pby[(int)j];
 
-                if (j >= 4 && render_shadows) {
+                if (j >= 4 && body_shadows) {
                   k = j - 4;
                   if (gdata->data.pbu[(int)k] == 2) {
                     ox = tx;
@@ -1311,7 +1392,7 @@ void redraw(tenv* env) {
                 px = gdata->data.pbx[(int)j];
                 py = gdata->data.pby[(int)j];
 
-                if (j >= 4 && render_shadows) {
+                if (j >= 4 && body_shadows) {
                   k = j - 4;
                   if (gdata->data.pbu[(int)k] == 2) {
                     ox = tx;
@@ -2008,7 +2089,7 @@ void redraw(tenv* env) {
     usr->r->global.bg_opacity =
         usr->r->bg_style_applied == BACKGROUND_NONE ? 0.0f : 1.0f;
   }
-  usr->r->fdr->pipeline_idx = mode->food_type;
+  usr->r->fdr->pipeline_idx = gdata->data.ntl_render ? 8 : mode->food_type;
   usr->r->fdr->glow = usrs->food_glow[mode_index] ? 1 : 0;
 
   lerp_minimap_float(gdata->data.mm_data_follow, gdata->data.mm_data,

@@ -734,6 +734,7 @@ void read_user_settings(user_settings* usr_settings) {
           cols[k][c] = 1.0f;
   }
   loaded.net_graph_reserved[0] = loaded.net_graph_reserved[0] ? 1 : 0;
+  loaded.turn_path_reserved[0] = loaded.turn_path_reserved[0] == 1 ? 1 : 0;
   if (loaded.net_graph_reserved[1] > 101) loaded.net_graph_reserved[1] = 0;
   if (loaded.net_graph_reserved[7] != 0 &&
       (loaded.net_graph_reserved[7] < 50 || loaded.net_graph_reserved[7] > 200))

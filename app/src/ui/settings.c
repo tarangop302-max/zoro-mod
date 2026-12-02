@@ -435,6 +435,15 @@ static void sec_general(tenv* env) {
     igEndDisabled();
     opt_end();
   }
+  if (opt_begin("NTL renderer",
+                "Simulates, steers and draws your snake exactly like the NTL mod: no latency "
+                "compensation, head lead or predicted turns - the head follows the server's "
+                "heading echoes, with NTL's own speed/eye/body smoothing and packet timing. "
+                "Off by default.")) {
+    bool ntl_r = user_settings_ntl_renderer(usrs);
+    if (igCheckbox("##ntl renderer", &ntl_r)) user_settings_set_ntl_renderer(usrs, ntl_r);
+    opt_end();
+  }
   if (opt_begin("Cursor size", "Size of the on-screen cursor.")) {
     igSetNextItemWidth(-1);
     igSliderInt("##cursor size", &usrs->cursor_size, 16, 64, "%d px", ImGuiSliderFlags_AlwaysClamp);

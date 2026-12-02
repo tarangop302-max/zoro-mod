@@ -223,6 +223,7 @@ typedef struct game_data {
     float  owd_ms;               /* smoothed one-way network delay estimate  */
     bool   lat_comp;             /* latency compensation setting, per frame  */
     float  turn_delay_frac;      /* 0..1 share of owd our turns are held back */
+    bool   ntl_render;           /* NTL renderer option, mirrored per frame   */
     /* Steering packets already sent but not yet "received" by the server,
        as the local head sees them (latency compensation ON, see input.c). */
     double steer_q_due_ms[16];   /* when the server is expected to get it    */

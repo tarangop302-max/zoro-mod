@@ -1252,7 +1252,7 @@ void redraw(tenv* env) {
            * smooth, plain tube the transparent skin uses), even when fully
            * opaque, so there are no circle-per-point scallops/segments. */
           bool ribbon_snake = true;
-          if (body_shadows) {
+          if (render_shadows) {
 
             int start = bp >= 4 ? bp - 4 : 0;
             for (j = start; j < bp; j++) {
@@ -1338,7 +1338,7 @@ void redraw(tenv* env) {
                 px = gdata->data.pbx[(int)j];
                 py = gdata->data.pby[(int)j];
 
-                if (j >= 4 && body_shadows) {
+                if (j >= 4 && render_shadows) {
                   k = j - 4;
                   if (gdata->data.pbu[(int)k] == 2) {
                     ox = tx;
@@ -1392,7 +1392,7 @@ void redraw(tenv* env) {
                 px = gdata->data.pbx[(int)j];
                 py = gdata->data.pby[(int)j];
 
-                if (j >= 4 && body_shadows) {
+                if (j >= 4 && render_shadows) {
                   k = j - 4;
                   if (gdata->data.pbu[(int)k] == 2) {
                     ox = tx;

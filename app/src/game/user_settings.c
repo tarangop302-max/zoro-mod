@@ -735,6 +735,11 @@ void read_user_settings(user_settings* usr_settings) {
   }
   loaded.net_graph_reserved[0] = loaded.net_graph_reserved[0] ? 1 : 0;
   loaded.turn_path_reserved[0] = loaded.turn_path_reserved[0] == 1 ? 1 : 0;
+  if (loaded.turn_path_reserved[1] > 4) loaded.turn_path_reserved[1] = 0;
+  if (loaded.turn_path_reserved[2] != 0 &&
+      (loaded.turn_path_reserved[2] < 2 || loaded.turn_path_reserved[2] > 40))
+    loaded.turn_path_reserved[2] = 0;
+  loaded.turn_path_reserved[3] = loaded.turn_path_reserved[3] == 1 ? 1 : 0;
   if (loaded.net_graph_reserved[1] > 101) loaded.net_graph_reserved[1] = 0;
   if (loaded.net_graph_reserved[7] != 0 &&
       (loaded.net_graph_reserved[7] < 50 || loaded.net_graph_reserved[7] > 200))

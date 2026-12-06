@@ -701,6 +701,45 @@ static inline void user_settings_set_ntl_renderer(user_settings* s, bool on) {
   s->turn_path_reserved[0] = on ? 1 : 0;
 }
 
+/* NTL renderer options (all live in spare bytes of turn_path_reserved, so the
+   file layout is unchanged and older files read as the NTL defaults).
+
+   NTL food texture ([1]): 0 Default, 1 Default Small, 2 Square,
+   3 Default 2016, 4 Default 2016 Small -- NTL's own "Food texture" list.
+   NTL's 2016 sprites are downloaded from slither.io at run time and are not
+   shipped, so 3 and 4 draw like 0 and 1.
+
+   Square food size ([2]): NTL's "Square food size" multiplier, stored as
+   round(value * 20) so 0.05 steps fit a byte. 0 (never set) means NTL's 0.4.
+
+   High visibility skins ([3]): NTL's "High visibility skins" (hvs). ON in
+   NTL by default, so the byte holds 1 when it is OFF. */
+static inline int user_settings_ntl_food_tex(const user_settings* s) {
+  int v = s->turn_path_reserved[1];
+  return (v < 0 || v > 4) ? 0 : v;
+}
+static inline void user_settings_set_ntl_food_tex(user_settings* s, int v) {
+  if (v < 0 || v > 4) v = 0;
+  s->turn_path_reserved[1] = (uint8_t)v;
+}
+static inline float user_settings_ntl_sq_food_size(const user_settings* s) {
+  int v = s->turn_path_reserved[2];
+  if (v < 2 || v > 40) return 0.4f;
+  return (float)v / 20.0f;
+}
+static inline void user_settings_set_ntl_sq_food_size(user_settings* s, float f) {
+  int v = (int)(f * 20.0f + 0.5f);
+  if (v < 2) v = 2;
+  if (v > 40) v = 40;
+  s->turn_path_reserved[2] = (uint8_t)v;
+}
+static inline bool user_settings_ntl_hvs(const user_settings* s) {
+  return s->turn_path_reserved[3] == 0;
+}
+static inline void user_settings_set_ntl_hvs(user_settings* s, bool on) {
+  s->turn_path_reserved[3] = on ? 0 : 1;
+}
+
 /* Dynamic minimap (minimap shrinks slightly as the arena shrinks). Stored in
    the third spare byte of net_graph_reserved so the file layout is unchanged;
    the byte holds 1 when the option is OFF, so existing files default to ON. */

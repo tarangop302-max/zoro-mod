@@ -45,19 +45,25 @@ int arp(snake* o, int q, float xx, float yy) {
 }
 
 /* Per-point colours for the transparent-body ribbon (indexed like pbx). */
-/* Orb render mode: orb_skin_atlas.png is 7 columns (brightness shades) x 41
- * rows (one per colour id, 0-40). Shade bounces 0..6..0 along the body so the
- * orbs look lit, except colour 36 which cycles 0..6. */
-static inline vec4s redraw_orb_cell_uv(int cg_id, int seg) {
+/* Orb / NTL skin atlas: orb_skin_atlas.png is 7 columns (brightness shades)
+ * x 82 rows. Rows 0-40 are NTL's "NTL textured" cells (one row per colour id
+ * 0-40, atlas 0); rows 41-81 are NTL's "Default" skin cells (atlas 1). NTL
+ * picks the cell as 7 * colour + x with x = seg % 14 folded to 0..6..0
+ * (colour 36: seg % 7). With "High visibility skins" on (NTL's default) the
+ * fold width is 1, so x is always 0. */
+static inline vec4s redraw_orb_cell_uv(int cg_id, int seg, int atlas, bool hvs) {
   int c = (cg_id < 0 || cg_id > 40) ? 40 : cg_id;
   int shade;
-  if (c == 36) {
+  if (hvs) {
+    shade = 0;
+  } else if (c == 36) {
     shade = seg % 7;
   } else {
     shade = seg % 14;
     if (shade >= 7) shade = 13 - shade;
   }
-  return (vec4s){{shade / 7.0f, c / 41.0f, 1.0f / 7.0f, 1.0f / 41.0f}};
+  int row = c + (atlas ? 41 : 0);
+  return (vec4s){{shade / 7.0f, row / 82.0f, 1.0f / 7.0f, 1.0f / 82.0f}};
 }
 
 static vec4s body_cols[32767];
@@ -149,6 +155,119 @@ static void push_body_ribbon(bp_renderer* bpr, game_data* gdata, int bp,
 #undef RIB_SY
 }
 
+/* ---------------------------------------------------------------------------
+ * NTL food (NTL renderer option).
+ *
+ * Mirrors NTL's food drawing (main-mt.js: uR sprite build, h7 sprite choice,
+ * n7 food pass, Y7 glow pass):
+ *
+ *   Default / Small   one radial sprite per food. Sprite index
+ *                     k = floor(17 * gsc * sz / 16.5) (0 when Small), sprite
+ *                     radius .65 * (2.8 + k), alpha 1 -> .2 at 99% -> 0 at the
+ *                     rim. Drawn twice additively: at .75 and at
+ *                     .75 * (.5 + .5 * cos(t / 13)), both times times the
+ *                     fade-in. The two draws add up, so one draw at the summed
+ *                     alpha is the same picture (Food flicker off = steady).
+ *   Square            a hollow 1px square of side max(2, floor(sz * Square
+ *                     food size)), scaled by the grow-in, alpha = fade-in.
+ *   Food glow         two big faint radial sprites per food (radius 4 * (2.8 +
+ *                     index)), pushed outwards from the view centre by
+ *                     (1 + .06 * rad) and (1 + .32 * rad) for a parallax look,
+ *                     alpha .005..0.095 fading with distance from the centre.
+ *
+ * Food scale (Settings) multiplies the NTL size; at 1.00 it is exactly NTL.
+ * The Food shader list still works: Solid is the NTL sprite above, every
+ * other shape is drawn at the same NTL size.
+ * ------------------------------------------------------------------------- */
+static void ntl_push_food(tuser_data* usr, game_data* gdata,
+                          user_settings* usrs, const gameplay_mode* mode,
+                          int mode_index, const food* fo, vec3s c,
+                          float mww2, float mhh2) {
+  const float gsc = gdata->data.gsc;
+  const float gx = fo->rx - gdata->data.view_xx;
+  const float gy = fo->ry - gdata->data.view_yy;
+  const float sx = mww2 + gsc * gx;
+  const float sy = mhh2 + gsc * gy;
+  const int tex = user_settings_ntl_food_tex(usrs);
+  const bool square = (tex == 2);
+  const bool tiny = (tex == 1 || tex == 4);
+  const float scale = mode->food_scale;
+  const float pulse = 0.5f + 0.5f * cosf(fo->gfr / 13.0f);
+
+  /* NTL: index = T2 * gsc * sz / 16.5 | 0, T2 = 17 sprites per colour. */
+  float k = 0.0f;
+  if (!tiny) {
+    k = floorf(17.0f * gsc * fo->sz / 16.5f);
+    if (k < 0.0f) k = 0.0f;
+    if (k > 16.0f) k = 16.0f;
+  }
+
+  if (square) {
+    float b = floorf(fo->sz * user_settings_ntl_sq_food_size(usrs));
+    if (b < 2.0f) b = 2.0f;
+    float side = b * fo->rad * scale;
+    fd_renderer_push(usr->r->fdr,
+                     &(fd_instance){{sx - side * 0.5f, sy - side * 0.5f, side},
+                                    (vec4s){c.r, c.g, c.b, fo->fr},
+                                    -1.0f, 9.0f, 0.0f, 0.0f});
+  } else {
+    float nr = 0.65f * (2.8f + k) * fo->rad * scale;
+    float dd = nr * 2.0f;
+    if (mode->food_type == 0) {
+      fd_renderer_push(
+          usr->r->fdr,
+          &(fd_instance){{sx - nr, sy - nr, dd},
+                         (vec4s){c.r, c.g, c.b, fo->fr},
+                         mode->food_flicker ? pulse : -1.0f, 8.0f, 0.0f, 0.0f});
+    } else {
+      fd_renderer_push(
+          usr->r->fdr,
+          &(fd_instance){{sx - nr, sy - nr, dd},
+                         (vec4s){c.r, c.g, c.b, fo->fr},
+                         mode->food_flicker ? pulse : 0.0f,
+                         (float)mode->food_type, 0.0f,
+                         mode->food_float ? fo->gfr * 0.02f + fo->id * 0.37f
+                                          : fo->id * 0.37f});
+    }
+  }
+
+  if (usrs->food_glow[mode_index]) {
+    float w = (fo->rad == 1.0f) ? 1.0f : sqrtf(sqrtf(fo->rad));
+    float i2 = gx * gx + gy * gy;
+    float gk = tiny ? 0.0f : floorf(17.0f * gsc * (0.25f + 0.75f * fo->sz / 16.5f));
+    float gk2 = tiny ? 0.0f : floorf(17.0f * gsc * 2.0f * (0.25f + 0.75f * fo->sz / 16.5f));
+    if (gk > 16.0f) gk = 16.0f;
+    if (gk < 0.0f) gk = 0.0f;
+    if (gk2 > 16.0f) gk2 = 16.0f;
+    if (gk2 < 0.0f) gk2 = 0.0f;
+
+    /* Layer 1: parallax 1 + .06 * rad. */
+    {
+      float f = (1.0f + 0.06f * fo->rad) * gsc;
+      float a = (0.005f + 0.09f * (1.0f - i2 / (86000.0f + i2))) * w;
+      float d = 8.0f * (2.8f + gk) * fo->rad;
+      float cx = gx * f + mww2, cy = gy * f + mhh2;
+      fd_renderer_push(usr->r->fdr,
+                       &(fd_instance){{cx - d * 0.5f, cy - d * 0.5f, d},
+                                      (vec4s){c.r, c.g, c.b,
+                                              a * fo->fr * (1.0f + pulse)},
+                                      -1.0f, 10.0f, 0.0f, 0.0f});
+    }
+    /* Layer 2: parallax 1 + .32 * rad. */
+    {
+      float f = (1.0f + 0.32f * fo->rad) * gsc;
+      float a = 0.085f * (1.0f - i2 / (16500.0f + i2)) * w;
+      float d = 8.0f * (2.8f + gk2) * fo->rad;
+      float cx = gx * f + mww2, cy = gy * f + mhh2;
+      fd_renderer_push(usr->r->fdr,
+                       &(fd_instance){{cx - d * 0.5f, cy - d * 0.5f, d},
+                                      (vec4s){c.r, c.g, c.b,
+                                              a * fo->fr * (1.0f + pulse)},
+                                      -1.0f, 10.0f, 0.0f, 0.0f});
+    }
+  }
+}
+
 void redraw(tenv* env) {
   tuser_data* usr = env->usr;
   tcontext* ctx = env->ctx;
@@ -220,22 +339,7 @@ void redraw(tenv* env) {
             mhh2 + gdata->data.gsc * (fo->ry - gdata->data.view_yy) - d * 0.5;
 
         if (gdata->data.ntl_render) {
-          /* NTL food: sprite index = floor(17 * gsc * sz / 16.5), radial
-             gradient radius .65 * (2.8 + index), scaled by the grow-in
-             factor, drawn additively with the fade as alpha. */
-          float k = floorf(17.0f * gdata->data.gsc * fo->sz / 16.5f);
-          if (k < 0) k = 0;
-          if (k > 16) k = 16;
-          float nr = 0.65f * (2.8f + k) * fo->rad;
-          float dd = nr * 2.0f;
-          float nx = mww2 + gdata->data.gsc * (fo->rx - gdata->data.view_xx) -
-                     dd * 0.5f;
-          float ny = mhh2 + gdata->data.gsc * (fo->ry - gdata->data.view_yy) -
-                     dd * 0.5f;
-          fd_renderer_push(usr->r->fdr,
-                           &(fd_instance){{nx, ny, dd},
-                                          (vec4s){c.r, c.g, c.b, fo->fr},
-                                          0.0f, 8.0f, 0.0f, 0.0f});
+          ntl_push_food(usr, gdata, usrs, mode, mode_index, fo, c, mww2, mhh2);
           continue;
         }
 
@@ -269,22 +373,7 @@ void redraw(tenv* env) {
             mhh2 + gdata->data.gsc * (fo->ry - gdata->data.view_yy) - d * 0.5;
 
         if (gdata->data.ntl_render) {
-          /* NTL food: sprite index = floor(17 * gsc * sz / 16.5), radial
-             gradient radius .65 * (2.8 + index), scaled by the grow-in
-             factor, drawn additively with the fade as alpha. */
-          float k = floorf(17.0f * gdata->data.gsc * fo->sz / 16.5f);
-          if (k < 0) k = 0;
-          if (k > 16) k = 16;
-          float nr = 0.65f * (2.8f + k) * fo->rad;
-          float dd = nr * 2.0f;
-          float nx = mww2 + gdata->data.gsc * (fo->rx - gdata->data.view_xx) -
-                     dd * 0.5f;
-          float ny = mhh2 + gdata->data.gsc * (fo->ry - gdata->data.view_yy) -
-                     dd * 0.5f;
-          fd_renderer_push(usr->r->fdr,
-                           &(fd_instance){{nx, ny, dd},
-                                          (vec4s){c.r, c.g, c.b, fo->fr},
-                                          0.0f, 8.0f, 0.0f, 0.0f});
+          ntl_push_food(usr, gdata, usrs, mode, mode_index, fo, c, mww2, mhh2);
           continue;
         }
 
@@ -821,6 +910,11 @@ void redraw(tenv* env) {
             (mode->render_mode == RENDER_MODE_TEXTURE ||
              mode->render_mode == RENDER_MODE_VLITHER_TEXTURED ||
              mode->render_mode == RENDER_MODE_ORB);
+        /* NTL "Default" skins use their own atlas (rows 41-81); NTL's "NTL
+           textured" atlas (rows 0-40) is what the Orb render mode shows. */
+        const int orb_atlas_idx =
+            (ntl_orb && mode->render_mode != RENDER_MODE_ORB) ? 1 : 0;
+        const bool orb_hvs = ntl_orb && user_settings_ntl_hvs(usrs);
         a *= a;
 
         float om = 0;
@@ -1159,7 +1253,7 @@ void redraw(tenv* env) {
                                      fiy - (gdata->data.gsc * lsz),
                                      gdata->data.gsc * 2 * lsz,
                                      gdata->data.pba[(int)j]},
-                          .uv_rect = redraw_orb_cell_uv(cg_id, (int)j),
+                          .uv_rect = redraw_orb_cell_uv(cg_id, (int)j, orb_atlas_idx, orb_hvs),
                           .color = {1, 1, 1, a * skinless_a},
                           .shape = {0, 6}});
                 } else {
@@ -1227,7 +1321,7 @@ void redraw(tenv* env) {
                                      fiy - (gdata->data.gsc * lsz),
                                      gdata->data.gsc * 2 * lsz,
                                      gdata->data.pba[(int)j]},
-                          .uv_rect = redraw_orb_cell_uv(cg_id, (int)j),
+                          .uv_rect = redraw_orb_cell_uv(cg_id, (int)j, orb_atlas_idx, orb_hvs),
                           .color = {1, 1, 1, a * skinless_a},
                           .shape = {0, 6}});
                 } else {

@@ -896,6 +896,19 @@ static void sec_mode(tenv* env, int i) {
     igCheckbox("##white skin enemies", &usrs->white_skin_enemies[1]);
     opt_end();
   }
+  if (i == 1 && opt_begin("Enemy skin colour", "Colour used for enemy snakes when White skin (enemies) is on. Default is white.")) {
+    igBeginDisabled(!usrs->white_skin_enemies[1]);
+    igSetNextItemWidth(-1);
+    igColorEdit3("##enemy skin color", usrs->enemy_skin_color,
+                 ImGuiColorEditFlags_None);
+    if (igButton("Reset to white", (ImVec2){0, 0})) {
+      usrs->enemy_skin_color[0] = 1.0f;
+      usrs->enemy_skin_color[1] = 1.0f;
+      usrs->enemy_skin_color[2] = 1.0f;
+    }
+    igEndDisabled();
+    opt_end();
+  }
   if (opt_begin("Teammate highlight", "Draws a green outline around your teammates' snakes, and keeps them from turning white with White skin (enemies).")) {
     igCheckbox("##teammate highlight", &usrs->teammate_highlight[i]);
     opt_end();

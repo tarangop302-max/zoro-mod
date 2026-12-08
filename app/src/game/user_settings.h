@@ -631,6 +631,15 @@ typedef struct user_settings {
   uint8_t    center_line_color_reserved[8];
   float      center_line_color[2][3];
   bool       center_line_color_set[2];
+
+  /* v2.38: Enemy skin colour. The colour "White skin (enemies)" paints every
+     enemy snake. Defaults to white (1,1,1), so existing behaviour is
+     unchanged until a colour is picked. Appended after center_line_color_set
+     so every earlier file stays a compatible prefix (see v238_prefix in
+     read_user_settings). The reserved block keeps sizeof(user_settings)
+     strictly larger than the previous release. */
+  uint8_t    enemy_skin_color_reserved[8];
+  float      enemy_skin_color[3];
 } user_settings;
 
 #define LB_ANIM_SPEED_MIN 0.5f

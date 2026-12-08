@@ -954,6 +954,10 @@ void redraw(tenv* env) {
                                    usrs->white_skin_enemies[1] &&
                                    !teammate_hl;
         bool flatten_snake = assist_force_white || skin_alpha < 1.0f;
+        /* Colour for White skin (enemies) (Settings > Enemy skin colour). */
+        const vec3s enemy_skin_rgb = {{usrs->enemy_skin_color[0],
+                                       usrs->enemy_skin_color[1],
+                                       usrs->enemy_skin_color[2]}};
         const float ribbon_half_w = gdata->data.gsc * lsz;
 
         /* Green outline: one slightly wider ribbon pushed BEFORE the body, so
@@ -1048,7 +1052,7 @@ void redraw(tenv* env) {
                 vec3s* cg_col = gdata->cg_colors + cg_id;
                 vec4s fill_color =
                     assist_force_white
-                        ? (vec4s){1, 1, 1, a * skin_alpha}
+                        ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skin_alpha}
                     : skin_alpha < 1.0f
                         ? (vec4s){cg_col->r, cg_col->g, cg_col->b,
                                   a * skin_alpha}
@@ -1116,7 +1120,7 @@ void redraw(tenv* env) {
                 vec3s* cg_col = gdata->cg_colors + cg_id;
                 vec4s fill_color =
                     assist_force_white
-                        ? (vec4s){1, 1, 1, a * skin_alpha}
+                        ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skin_alpha}
                     : skin_alpha < 1.0f
                         ? (vec4s){cg_col->r, cg_col->g, cg_col->b,
                                   a * skin_alpha}
@@ -1243,7 +1247,7 @@ void redraw(tenv* env) {
 
                 if (ribbon_snake) {
                   body_cols[(int)j] = assist_force_white
-                            ? (vec4s){1, 1, 1, a * skinless_a}
+                            ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skinless_a}
                             : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * skinless_a};
                 } else if (orb_tex_ok) {
                   bp_renderer_push(
@@ -1265,7 +1269,7 @@ void redraw(tenv* env) {
                          gdata->data.gsc * 2 * lsz, gdata->data.pba[(int)j]},
                         gdata->cg_uvs[BLANK_UV],
                         assist_force_white
-                            ? (vec4s){1, 1, 1, a * skinless_a}
+                            ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skinless_a}
                             : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * skinless_a}});
                 }
               }
@@ -1311,7 +1315,7 @@ void redraw(tenv* env) {
 
                 if (ribbon_snake) {
                   body_cols[(int)j] = assist_force_white
-                            ? (vec4s){1, 1, 1, a * skinless_a}
+                            ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skinless_a}
                             : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * skinless_a};
                 } else if (orb_tex_ok) {
                   bp_renderer_push(
@@ -1333,7 +1337,7 @@ void redraw(tenv* env) {
                          gdata->data.gsc * 2 * lsz, gdata->data.pba[(int)j]},
                         gdata->cg_uvs[BLANK_UV],
                         assist_force_white
-                            ? (vec4s){1, 1, 1, a * skinless_a}
+                            ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skinless_a}
                             : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * skinless_a}});
                 }
               }
@@ -1390,7 +1394,7 @@ void redraw(tenv* env) {
             float thickness = gdata->data.gsc * 2 * lsz;
             vec4s fill_color =
                 assist_force_white
-                    ? (vec4s){1, 1, 1, a * skinless_a}
+                    ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skinless_a}
                     : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * skinless_a};
 
             if (ribbon_snake) {
@@ -1465,7 +1469,7 @@ void redraw(tenv* env) {
 
                 if (ribbon_snake) {
                   body_cols[(int)j] = assist_force_white
-                            ? (vec4s){1, 1, 1, a * a * skinless_a}
+                            ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * a * skinless_a}
                             : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * a * skinless_a};
                 } else {
                   bp_renderer_push(
@@ -1476,7 +1480,7 @@ void redraw(tenv* env) {
                          gdata->data.gsc * 2 * lsz, gdata->data.pba[(int)j]},
                         gdata->cg_uvs[BLANK_UV],
                         assist_force_white
-                            ? (vec4s){1, 1, 1, a * a * skinless_a}
+                            ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * a * skinless_a}
                             : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * a * skinless_a}});
                 }
               }
@@ -1520,7 +1524,7 @@ void redraw(tenv* env) {
 
                 if (ribbon_snake) {
                   body_cols[(int)j] = assist_force_white
-                            ? (vec4s){1, 1, 1, a * skinless_a}
+                            ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skinless_a}
                             : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * skinless_a};
                 } else {
                   bp_renderer_push(
@@ -1531,7 +1535,7 @@ void redraw(tenv* env) {
                          gdata->data.gsc * 2 * lsz, gdata->data.pba[(int)j]},
                         gdata->cg_uvs[BLANK_UV],
                         assist_force_white
-                            ? (vec4s){1, 1, 1, a * skinless_a}
+                            ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skinless_a}
                             : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * skinless_a}});
                 }
               }
@@ -1569,7 +1573,7 @@ void redraw(tenv* env) {
             vec3s* cg_col = gdata->cg_colors + cg_id;
             vec4s fill_color =
                 assist_force_white
-                    ? (vec4s){1, 1, 1, a * skin_alpha}
+                    ? (vec4s){enemy_skin_rgb.r, enemy_skin_rgb.g, enemy_skin_rgb.b, a * skin_alpha}
                     : (vec4s){cg_col->r, cg_col->g, cg_col->b, a * skin_alpha};
 
             /* Transparent: the per-point circles/squares overlap and would

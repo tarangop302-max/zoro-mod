@@ -40,6 +40,107 @@ static size_t jsr_safe_strlen(
 }
 
 static void jsr_network_send_join(jsr_network *net);
+static void jsr_roster_remove(
+    jsr_network *net, const char *name, size_t name_len);
+static void jsr_location_remove(
+    jsr_network *net, const char *name, size_t name_len);
+
+// ============================================================================
+// Own-echo guard
+//
+// The relay can send our own data back under a name that is not our current
+// one, which showed as a second "me" on the map and doubled chat messages.
+// ============================================================================
+
+#define JSR_ECHO_POSITIONS 16
+#define JSR_ECHO_NAMES 8
+#define JSR_ECHO_TEXTS 8
+#define JSR_ECHO_TEXT_SECONDS 5.0
+
+/* Positions we sent recently. */
+static float jsr_sent_pos[JSR_ECHO_POSITIONS][2];
+static int jsr_sent_pos_count = 0;
+static int jsr_sent_pos_next = 0;
+
+/* Names the relay has used for our own position (this connection). */
+static char jsr_alias[JSR_ECHO_NAMES][TCHAT_USERNAME_MAX];
+static int jsr_alias_next = 0;
+
+/* Names we have used earlier. */
+static char jsr_former[JSR_ECHO_NAMES][TCHAT_USERNAME_MAX];
+static int jsr_former_next = 0;
+
+/* Messages we sent recently. */
+static char jsr_sent_text[JSR_ECHO_TEXTS][TCHAT_MESSAGE_MAX_LEN];
+static time_t jsr_sent_time[JSR_ECHO_TEXTS];
+static int jsr_sent_text_next = 0;
+
+static int jsr_name_index(
+    char list[][TCHAT_USERNAME_MAX], const char *name, size_t len
+) {
+    if (len == 0 || len >= TCHAT_USERNAME_MAX) {
+        return -1;
+    }
+
+    for (int i = 0; i < JSR_ECHO_NAMES; i++) {
+        if (strlen(list[i]) == len && memcmp(list[i], name, len) == 0) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+static void jsr_name_add(
+    char list[][TCHAT_USERNAME_MAX], int *next,
+    const char *name, size_t len
+) {
+    if (len == 0 || len >= TCHAT_USERNAME_MAX ||
+        jsr_name_index(list, name, len) >= 0) {
+        return;
+    }
+
+    memcpy(list[*next], name, len);
+    list[*next][len] = '\0';
+    *next = (*next + 1) % JSR_ECHO_NAMES;
+}
+
+static void jsr_name_forget(
+    char list[][TCHAT_USERNAME_MAX], const char *name, size_t len
+) {
+    int i = jsr_name_index(list, name, len);
+
+    if (i >= 0) {
+        list[i][0] = '\0';
+    }
+}
+
+/* Bit-exact match: another player cannot have exactly our coordinates. */
+static bool jsr_is_sent_position(float x, float y) {
+    float pos[2] = { x, y };
+
+    for (int i = 0; i < jsr_sent_pos_count; i++) {
+        if (memcmp(jsr_sent_pos[i], pos, sizeof(pos)) == 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool jsr_is_sent_text(const char *text) {
+    time_t now = time(NULL);
+
+    for (int i = 0; i < JSR_ECHO_TEXTS; i++) {
+        if (jsr_sent_text[i][0] != '\0' &&
+            difftime(now, jsr_sent_time[i]) <= JSR_ECHO_TEXT_SECONDS &&
+            strcmp(jsr_sent_text[i], text) == 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 static void jsr_generate_peer_id(
     char *peer_id,
@@ -117,6 +218,21 @@ static void jsr_add_chat_message(
             net->username
         ) == 0) {
         return;
+    }
+
+    /* Our own message under another of our names. A former name alone is
+     * not enough (someone else may use it now), so the text must match. */
+    {
+        char text[TCHAT_MESSAGE_MAX_LEN];
+
+        memcpy(text, message, message_len);
+        text[message_len] = '\0';
+
+        if (jsr_name_index(jsr_alias, safe_username, username_len) >= 0 ||
+            (jsr_name_index(jsr_former, safe_username, username_len) >= 0 &&
+             jsr_is_sent_text(text))) {
+            return;
+        }
     }
 
     /*
@@ -567,6 +683,11 @@ static void jsr_parse_message(
             }
         }
 
+        if (message_type == 2 &&
+            jsr_name_index(jsr_alias, data + 2, name_len) >= 0) {
+            return;
+        }
+
         if (message_type == 2) {
             jsr_roster_add(
                 net,
@@ -729,6 +850,19 @@ static void jsr_parse_message(
                 name,
                 name_len
             ) == 0;
+
+        if (!is_self && jsr_is_sent_position(x, y)) {
+            /* This is us under another name: remove that copy. */
+            jsr_name_add(jsr_alias, &jsr_alias_next, name, name_len);
+            jsr_roster_remove(net, name, name_len);
+            jsr_location_remove(net, name, name_len);
+            return;
+        }
+
+        if (!is_self) {
+            /* A different position: a real player uses this name now. */
+            jsr_name_forget(jsr_alias, name, name_len);
+        }
 
         if (
             name_len > 0 &&
@@ -1113,6 +1247,14 @@ bool jsr_network_connect(
         sizeof(net->team_key) - 1
     ] = '\0';
 
+    if (strcmp(net->username, username) != 0) {
+        jsr_name_add(jsr_former, &jsr_former_next,
+                     net->username, strlen(net->username));
+    }
+
+    jsr_name_forget(jsr_former, username, strlen(username));
+    memset(jsr_alias, 0, sizeof(jsr_alias));
+
     strncpy(
         net->username,
         username,
@@ -1345,6 +1487,11 @@ bool jsr_network_send_message(
         return true;
     }
 
+    memcpy(jsr_sent_text[jsr_sent_text_next], message, message_len);
+    jsr_sent_text[jsr_sent_text_next][message_len] = '\0';
+    jsr_sent_time[jsr_sent_text_next] = time(NULL);
+    jsr_sent_text_next = (jsr_sent_text_next + 1) % JSR_ECHO_TEXTS;
+
     buffer[0] =
         JSR_MSG_TYPE_CHAT;
 
@@ -1567,6 +1714,14 @@ bool jsr_network_send_location(
             server_ip,
             64 - 1
         );
+
+    jsr_sent_pos[jsr_sent_pos_next][0] = x;
+    jsr_sent_pos[jsr_sent_pos_next][1] = y;
+    jsr_sent_pos_next = (jsr_sent_pos_next + 1) % JSR_ECHO_POSITIONS;
+
+    if (jsr_sent_pos_count < JSR_ECHO_POSITIONS) {
+        jsr_sent_pos_count++;
+    }
 
     buffer[0] = 7;
     offset = 1;

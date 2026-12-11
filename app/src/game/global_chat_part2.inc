@@ -64,9 +64,10 @@ static void gc_draw_players_list(
         }
 
         r->you =
-            own_name != NULL &&
-            own_name[0] != '\0' &&
-            strcmp(own_name, r->name) == 0;
+            (own_name != NULL &&
+             own_name[0] != '\0' &&
+             strcmp(own_name, r->name) == 0) ||
+            strcmp(global_chat_net->username, r->name) == 0;
 
         n++;
     }
@@ -587,10 +588,8 @@ static void gc_draw_messages(
         global_chat_message* m = &global_chat_messages[i];
 
         bool is_system = strcmp(m->name, "[SYSTEM]") == 0;
-        bool is_own =
-            own_name != NULL &&
-            own_name[0] != '\0' &&
-            strcmp(m->name, own_name) == 0;
+        /* seq 0 = typed on this phone, even under an earlier nickname. */
+        bool is_own = m->seq == 0UL;
 
         if (
             gc_divider_active &&

@@ -600,18 +600,39 @@ static void global_chat_add_message(
     }
 
     {
-        bool ev_system =
-            strcmp(name, "[SYSTEM]") == 0 ||
+        /* Relay notices arrive as "[SYSTEM]" with "<name> joined/left public
+         * chat". Our own local errors use "ZORO" with no owner. A player who
+         * is simply nicknamed ZORO must stay a normal chat message. */
+        bool relay_notice = strcmp(name, "[SYSTEM]") == 0;
+        bool local_notice =
+            !gc_adding_own &&
+            owner == NULL &&
             strcmp(name, "ZORO") == 0;
-        bool ev_join = strcmp(text, "joined public chat") == 0;
-        bool ev_left = strcmp(text, "left public chat") == 0;
 
-        if (ev_system || ev_join || ev_left) {
-            gc_push_event(
-                name, text,
-                ev_join ? GC_EV_JOIN :
-                ev_left ? GC_EV_LEAVE : GC_EV_SYSTEM
-            );
+        if (relay_notice) {
+            static const char* const suffix[2] = {
+                " joined public chat", " left public chat"
+            };
+            size_t len = strlen(text);
+
+            for (int k = 0; k < 2; k++) {
+                size_t slen = strlen(suffix[k]);
+
+                if (len > slen && strcmp(text + len - slen, suffix[k]) == 0) {
+                    char who[GLOBAL_CHAT_NAME_LEN];
+                    snprintf(
+                        who, sizeof(who), "%.*s", (int)(len - slen), text
+                    );
+                    gc_push_event(
+                        who, "", k == 0 ? GC_EV_JOIN : GC_EV_LEAVE
+                    );
+                    return;
+                }
+            }
+        }
+
+        if (relay_notice || local_notice) {
+            gc_push_event(name, text, GC_EV_SYSTEM);
             return;
         }
     }
@@ -918,9 +939,56 @@ static void global_chat_try_connect(
     );
 }
 
+/*
+ * If the nickname differs from the one the relay knows us by, leave with the
+ * old name and join again on a fresh socket. A second JOIN on the same socket
+ * is not used: it depends on the relay removing the old registration, and
+ * when it doesn't we appear twice and chat is duplicated.
+ */
+static void global_chat_apply_nickname(tenv* env) {
+    if (
+        global_chat_net == NULL ||
+        global_chat_net->ws_connection == NULL ||
+        env == NULL ||
+        env->usr == NULL ||
+        env->usr->usrs.public_chat_key[0] == '\0'
+    ) {
+        /* Not connected: the next connect uses the new name anyway. */
+        return;
+    }
+
+    const char* name = env->usr->usrs.nickname[0] != '\0' ?
+        env->usr->usrs.nickname : "Player";
+
+    if (
+        strncmp(
+            global_chat_net->username,
+            name,
+            sizeof(global_chat_net->username) - 1
+        ) == 0
+    ) {
+        return;
+    }
+
+    jsr_network_disconnect(global_chat_net);
+    global_chat_try_connect(env);
+}
+
 void global_chat_update(tenv* env) {
     if (!global_chat_initialized) {
         return;
+    }
+
+    /* Real elapsed time: counting 1/60 per frame made every timer below run
+     * 2x too fast on 120 Hz screens. */
+    static long long last_update_ms = 0;
+    long long update_ms = global_chat_now_ms();
+    float dt = last_update_ms > 0 ?
+        (float)(update_ms - last_update_ms) / 1000.0f : 0.0f;
+    last_update_ms = update_ms;
+
+    if (dt < 0.0f || dt > 0.25f) {
+        dt = 0.25f;
     }
 
     if (global_chat_net != NULL) {
@@ -942,7 +1010,7 @@ void global_chat_update(tenv* env) {
      * hasn't been explicitly rejected by the server.
      */
     static float reconnect_timer = 0.0f;
-    reconnect_timer += 1.0f / 60.0f;
+    reconnect_timer += dt;
 
     if (
         reconnect_timer >= 3.0f &&
@@ -960,94 +1028,44 @@ void global_chat_update(tenv* env) {
     }
 
     /*
-     * If the player's chosen nickname changes while
-     * connected (or between connections), reconnect under
-     * the new name -- otherwise the server, other players,
-     * and our own roster entry all keep showing whatever
-     * name we originally joined with.
+     * If the nickname changes, rejoin under the new one. Debounced, because
+     * the nickname box changes on every keystroke. Compared with the name the
+     * connection really uses, so an auto-reconnect in the middle of typing
+     * cannot leave us joined under a half-typed name.
      */
-    /*
-     * Debounced: the nickname box changes on every keystroke, and
-     * reconnecting for each one made the relay see (and sometimes
-     * keep) every half-typed name as a separate player -- the
-     * "2 of me / 2 Aura" ghosts in the Online players list. So we
-     * only reconnect once the name has stayed the same for a moment.
-     */
-    static char last_seen_nickname[64] = "";   /* name we are joined as */
-    static char pending_nickname[64] = "";     /* newest typed name */
+    static char pending_nickname[64] = "";
     static float nickname_settle_timer = 0.0f;
 
     if (
         global_chat_net != NULL &&
+        global_chat_net->ws_connection != NULL &&
         env != NULL &&
         env->usr != NULL
     ) {
-        const char* current_nickname = "Player";
+        const char* current_nickname = env->usr->usrs.nickname[0] != '\0' ?
+            env->usr->usrs.nickname : "Player";
 
-        if (env->usr->usrs.nickname[0] != '\0') {
-            current_nickname = env->usr->usrs.nickname;
-        }
-
-        if (last_seen_nickname[0] == '\0') {
-            strncpy(
-                last_seen_nickname,
-                current_nickname,
-                sizeof(last_seen_nickname) - 1
+        if (strcmp(pending_nickname, current_nickname) != 0) {
+            /* Still being edited: restart the wait. */
+            snprintf(
+                pending_nickname, sizeof(pending_nickname),
+                "%s", current_nickname
             );
-            last_seen_nickname[sizeof(last_seen_nickname) - 1] = '\0';
-            pending_nickname[0] = '\0';
             nickname_settle_timer = 0.0f;
-        } else if (
-            strcmp(last_seen_nickname, current_nickname) != 0
-        ) {
-            /* Name differs from the one we joined with. */
-            if (strcmp(pending_nickname, current_nickname) != 0) {
-                /* Still being edited: restart the wait. */
-                strncpy(
-                    pending_nickname,
-                    current_nickname,
-                    sizeof(pending_nickname) - 1
-                );
-                pending_nickname[sizeof(pending_nickname) - 1] = '\0';
-                nickname_settle_timer = 0.0f;
-            }
-
-            nickname_settle_timer += 1.0f / 60.0f;
+        } else {
+            nickname_settle_timer += dt;
 
             if (nickname_settle_timer >= 2.0f) {
-                /* Rename on the live socket when we can: no reconnect, so
-                 * nothing is left behind for the relay to show twice. Only
-                 * if we are not connected do we fall back to a fresh
-                 * connection under the new name. */
-                if (!jsr_network_rename(
-                        global_chat_net, current_nickname)) {
-                    jsr_network_disconnect(
-                        global_chat_net
-                    );
-
-                    global_chat_try_connect(env);
-                }
-
-                strncpy(
-                    last_seen_nickname,
-                    current_nickname,
-                    sizeof(last_seen_nickname) - 1
-                );
-                last_seen_nickname[sizeof(last_seen_nickname) - 1] = '\0';
-                pending_nickname[0] = '\0';
                 nickname_settle_timer = 0.0f;
+                global_chat_apply_nickname(env);
             }
-        } else {
-            /* Typed back to the joined name: nothing to do. */
-            pending_nickname[0] = '\0';
-            nickname_settle_timer = 0.0f;
         }
     }
 
     /* Beep when a teammate newly turns SOS on. */
     {
         static float sos_alert_timer = 0.0f;
-        sos_alert_timer += 1.0f / 60.0f;
+        sos_alert_timer += dt;
 
         if (sos_alert_timer >= 0.25f) {
             sos_alert_timer = 0.0f;
@@ -1071,7 +1089,7 @@ void global_chat_update(tenv* env) {
      * on the same game server can see us on their minimap.
      */
     static float location_timer = 0.0f;
-    location_timer += 1.0f / 60.0f;
+    location_timer += dt;
 
     if (
         location_timer >= 0.5f &&
@@ -1575,6 +1593,10 @@ static void gc_send_text_ex(tenv* env, const char* text, const char* wire) {
     if (nickname == NULL || nickname[0] == '\0') {
         nickname = "Player";
     }
+
+    /* If the name was just changed, rejoin first so teammates see this
+     * message under the new name (it is queued until connected). */
+    global_chat_apply_nickname(env);
 
     /* Show it immediately for the sender (never counts as unread). */
     gc_adding_own = true;

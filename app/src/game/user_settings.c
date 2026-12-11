@@ -313,6 +313,11 @@ void user_settings_default(user_settings* usr_settings) {
     usr_settings->center_line_color[m][2] = 1.0f;
     usr_settings->center_line_color_set[m] = false;
   }
+  memset(usr_settings->enemy_skin_color_reserved, 0,
+         sizeof usr_settings->enemy_skin_color_reserved);
+  usr_settings->enemy_skin_color[0] = 1.0f;
+  usr_settings->enemy_skin_color[1] = 1.0f;
+  usr_settings->enemy_skin_color[2] = 1.0f;
   usr_settings->arrow_sync_with_zoom = true;
   usr_settings->head_dot_color[0] = 1.0f;
   usr_settings->head_dot_color[1] = 1.0f;
@@ -491,9 +496,14 @@ void read_user_settings(user_settings* usr_settings) {
   size_t v235_prefix = offsetof(user_settings, teammate_highlight_reserved);
   size_t v236_prefix = offsetof(user_settings, native_text_box_reserved);
   size_t v237_prefix = offsetof(user_settings, center_line_color_reserved);
+  size_t v238_prefix = offsetof(user_settings, enemy_skin_color_reserved);
   size_t bytes_to_read;
   if ((size_t)file_size >= sizeof loaded)
     bytes_to_read = sizeof loaded;
+  else if ((size_t)file_size >= v238_prefix)
+    /* A file saved before the Enemy skin colour existed ends at v238_prefix.
+       Keep every saved value; the colour stays white. */
+    bytes_to_read = v238_prefix;
   else if ((size_t)file_size >= v237_prefix)
     /* A file saved before the Center line colour existed ends at
        v237_prefix. Keep every saved value; the colour stays automatic. */
@@ -734,6 +744,12 @@ void read_user_settings(user_settings* usr_settings) {
           cols[k][c] = 1.0f;
   }
   loaded.net_graph_reserved[0] = loaded.net_graph_reserved[0] ? 1 : 0;
+  loaded.turn_path_reserved[0] = loaded.turn_path_reserved[0] == 1 ? 1 : 0;
+  if (loaded.turn_path_reserved[1] > 4) loaded.turn_path_reserved[1] = 0;
+  if (loaded.turn_path_reserved[2] != 0 &&
+      (loaded.turn_path_reserved[2] < 2 || loaded.turn_path_reserved[2] > 40))
+    loaded.turn_path_reserved[2] = 0;
+  loaded.turn_path_reserved[3] = loaded.turn_path_reserved[3] == 1 ? 1 : 0;
   if (loaded.net_graph_reserved[1] > 101) loaded.net_graph_reserved[1] = 0;
   if (loaded.net_graph_reserved[7] != 0 &&
       (loaded.net_graph_reserved[7] < 50 || loaded.net_graph_reserved[7] > 200))
@@ -882,6 +898,11 @@ void read_user_settings(user_settings* usr_settings) {
       if (!isfinite(v) || v < 0.0f || v > 1.0f)
         loaded.center_line_color[m][c] = 1.0f;
     }
+  }
+  for (int c = 0; c < 3; ++c) {
+    float v = loaded.enemy_skin_color[c];
+    if (!isfinite(v) || v < 0.0f || v > 1.0f)
+      loaded.enemy_skin_color[c] = 1.0f;
   }
   for (int c = 0; c < 3; ++c) {
     if (!isfinite(loaded.head_dot_color[c]) || loaded.head_dot_color[c] < 0.0f ||

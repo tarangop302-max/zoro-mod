@@ -125,6 +125,26 @@ float4 fs_main(vs_output input) {
     return float4(input.color.rgb, input.color.a * alpha);
   }
 
+  // shape.y == 7: NTL body shadow ring ("d4" sprite, 52px). Ring of radius 16
+  // sprite px, +-4 px wide, peak alpha 0.8. The quad is drawn 52/32 larger
+  // than the body radius so 16 sprite px == the body radius.
+  if (input.shape.y > 6.5 && input.shape.y < 7.5) {
+    float2 sp = (input.uv - 0.5) * (input.dimensions.x + EDGE_SOFTNESS) /
+                input.dimensions.x * 52.0;
+    float v = abs(length(sp) - 16.0);
+    float al = v <= 4.0 ? (1.0 - v / 4.0) * 0.8 : 0.0;
+    return float4(input.color.rgb, input.color.a * al);
+  }
+
+  // shape.y == 8: NTL soft inner shadow ("g4" sprite, 62px). Ring of radius 15
+  // centred 3 px below the middle, soft width 10 px, peak alpha 0.25.
+  if (input.shape.y > 7.5 && input.shape.y < 8.5) {
+    float2 sp = (input.uv - 0.5) * (input.dimensions.x + EDGE_SOFTNESS) /
+                input.dimensions.x * 62.0;
+    float v = min(abs(length(sp - float2(0.0, 3.0)) - 15.0) * 0.1, 1.0);
+    return float4(input.color.rgb, input.color.a * (1.0 - v) * 0.25);
+  }
+
   // shape.y == 6: Orb render mode, sampled from the orb skin atlas.
   float4 c = input.shape.y > 5.5 ? tex_orb.Sample(input.uv2).rgba
                                  : tex_atlas.Sample(input.uv2).rgba;

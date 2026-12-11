@@ -631,6 +631,15 @@ typedef struct user_settings {
   uint8_t    center_line_color_reserved[8];
   float      center_line_color[2][3];
   bool       center_line_color_set[2];
+
+  /* v2.38: Enemy skin colour. The colour "White skin (enemies)" paints every
+     enemy snake. Defaults to white (1,1,1), so existing behaviour is
+     unchanged until a colour is picked. Appended after center_line_color_set
+     so every earlier file stays a compatible prefix (see v238_prefix in
+     read_user_settings). The reserved block keeps sizeof(user_settings)
+     strictly larger than the previous release. */
+  uint8_t    enemy_skin_color_reserved[8];
+  float      enemy_skin_color[3];
 } user_settings;
 
 #define LB_ANIM_SPEED_MIN 0.5f
@@ -686,6 +695,58 @@ static inline void user_settings_set_turn_delay_pct(user_settings* s, int pct) {
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
   s->net_graph_reserved[1] = (uint8_t)(pct + 1);
+}
+
+/* NTL renderer. When ON the in-game snake is simulated, steered and drawn the
+   way the NTL mod does it (no latency compensation / head lead / server-true
+   steering model / frame-step snapping, NTL's own speed, eye and body-part
+   smoothing, NTL's steering and boost packet timing). OFF by default.
+   Stored in the first byte of turn_path_reserved (unused until now), so the
+   file layout is unchanged and every existing file reads as OFF. */
+static inline bool user_settings_ntl_renderer(const user_settings* s) {
+  return s->turn_path_reserved[0] == 1;
+}
+static inline void user_settings_set_ntl_renderer(user_settings* s, bool on) {
+  s->turn_path_reserved[0] = on ? 1 : 0;
+}
+
+/* NTL renderer options (all live in spare bytes of turn_path_reserved, so the
+   file layout is unchanged and older files read as the NTL defaults).
+
+   NTL food texture ([1]): 0 Default, 1 Default Small, 2 Square,
+   3 Default 2016, 4 Default 2016 Small -- NTL's own "Food texture" list.
+   NTL's 2016 sprites are downloaded from slither.io at run time and are not
+   shipped, so 3 and 4 draw like 0 and 1.
+
+   Square food size ([2]): NTL's "Square food size" multiplier, stored as
+   round(value * 20) so 0.05 steps fit a byte. 0 (never set) means NTL's 0.4.
+
+   High visibility skins ([3]): NTL's "High visibility skins" (hvs). ON in
+   NTL by default, so the byte holds 1 when it is OFF. */
+static inline int user_settings_ntl_food_tex(const user_settings* s) {
+  int v = s->turn_path_reserved[1];
+  return (v < 0 || v > 4) ? 0 : v;
+}
+static inline void user_settings_set_ntl_food_tex(user_settings* s, int v) {
+  if (v < 0 || v > 4) v = 0;
+  s->turn_path_reserved[1] = (uint8_t)v;
+}
+static inline float user_settings_ntl_sq_food_size(const user_settings* s) {
+  int v = s->turn_path_reserved[2];
+  if (v < 2 || v > 40) return 0.4f;
+  return (float)v / 20.0f;
+}
+static inline void user_settings_set_ntl_sq_food_size(user_settings* s, float f) {
+  int v = (int)(f * 20.0f + 0.5f);
+  if (v < 2) v = 2;
+  if (v > 40) v = 40;
+  s->turn_path_reserved[2] = (uint8_t)v;
+}
+static inline bool user_settings_ntl_hvs(const user_settings* s) {
+  return s->turn_path_reserved[3] == 0;
+}
+static inline void user_settings_set_ntl_hvs(user_settings* s, bool on) {
+  s->turn_path_reserved[3] = on ? 0 : 1;
 }
 
 /* Dynamic minimap (minimap shrinks slightly as the arena shrinks). Stored in

@@ -435,6 +435,15 @@ static void sec_general(tenv* env) {
     igEndDisabled();
     opt_end();
   }
+  if (opt_begin("NTL renderer",
+                "Simulates, steers and draws your snake exactly like the NTL mod: no latency "
+                "compensation, head lead or predicted turns - the head follows the server's "
+                "heading echoes, with NTL's own speed/eye/body smoothing and packet timing. "
+                "Off by default.")) {
+    bool ntl_r = user_settings_ntl_renderer(usrs);
+    if (igCheckbox("##ntl renderer", &ntl_r)) user_settings_set_ntl_renderer(usrs, ntl_r);
+    opt_end();
+  }
   if (opt_begin("Cursor size", "Size of the on-screen cursor.")) {
     igSetNextItemWidth(-1);
     igSliderInt("##cursor size", &usrs->cursor_size, 16, 64, "%d px", ImGuiSliderFlags_AlwaysClamp);
@@ -824,6 +833,14 @@ static void sec_mode(tenv* env, int i) {
                     NUM_RENDER_MODES, -1);
     opt_end();
   }
+  if (opt_begin("High visibility skins",
+                "Only with NTL renderer on. NTL's option of the same name: ON (NTL's default) draws "
+                "every body segment with the brightest skin cell so skins look clear and bright; "
+                "OFF alternates the shaded cells along the body.")) {
+    bool ntl_hvs = user_settings_ntl_hvs(usrs);
+    if (igCheckbox("##ntl hvs", &ntl_hvs)) user_settings_set_ntl_hvs(usrs, ntl_hvs);
+    opt_end();
+  }
   if (opt_begin("Transparent skin", "Makes snakes see-through so you can see what is underneath.")) {
     igCheckbox("##transparent skin", &mode->transparent_skin);
     opt_end();
@@ -877,6 +894,19 @@ static void sec_mode(tenv* env, int i) {
   }
   if (i == 1 && opt_begin("White skin (enemies)", "Draws every enemy snake as a plain white silhouette. Your teammates stay as they are while Teammate highlight is on.")) {
     igCheckbox("##white skin enemies", &usrs->white_skin_enemies[1]);
+    opt_end();
+  }
+  if (i == 1 && opt_begin("Enemy skin colour", "Colour used for enemy snakes when White skin (enemies) is on. Default is white.")) {
+    igBeginDisabled(!usrs->white_skin_enemies[1]);
+    igSetNextItemWidth(-1);
+    igColorEdit3("##enemy skin color", usrs->enemy_skin_color,
+                 ImGuiColorEditFlags_None);
+    if (igButton("Reset to white", (ImVec2){0, 0})) {
+      usrs->enemy_skin_color[0] = 1.0f;
+      usrs->enemy_skin_color[1] = 1.0f;
+      usrs->enemy_skin_color[2] = 1.0f;
+    }
+    igEndDisabled();
     opt_end();
   }
   if (opt_begin("Teammate highlight", "Draws a green outline around your teammates' snakes, and keeps them from turning white with White skin (enemies).")) {
@@ -934,6 +964,30 @@ static void sec_mode(tenv* env, int i) {
   if (opt_begin("Food scale", "Size of food.")) {
     igSetNextItemWidth(-1);
     igSliderFloat("##food scale", &mode->food_scale, 0.25f, 3, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    opt_end();
+  }
+  if (opt_begin("NTL food texture",
+                "Only with NTL renderer on. Food texture list from the NTL mod: Default, Default "
+                "Small (smaller food), Square (hollow squares sized by Square food size). The "
+                "2016 options need images NTL downloads, so they look like Default here. Food "
+                "shader must be Solid to use this; Food scale multiplies the size.")) {
+    int ntl_ft = user_settings_ntl_food_tex(usrs);
+    igSetNextItemWidth(-1);
+    if (igCombo_Str_arr("##ntl food texture", &ntl_ft,
+                        (const char*[]){"Default", "Default Small", "Square", "Default 2016",
+                                        "Default 2016 Small"},
+                        5, 5))
+      user_settings_set_ntl_food_tex(usrs, ntl_ft);
+    opt_end();
+  }
+  if (opt_begin("Square food size",
+                "Only with NTL renderer on and NTL food texture set to Square. Square side = food "
+                "size x this number (NTL default 0.4).")) {
+    float ntl_sq = user_settings_ntl_sq_food_size(usrs);
+    igSetNextItemWidth(-1);
+    if (igSliderFloat("##ntl square food size", &ntl_sq, 0.1f, 2.0f, "%.2f",
+                      ImGuiSliderFlags_AlwaysClamp))
+      user_settings_set_ntl_sq_food_size(usrs, ntl_sq);
     opt_end();
   }
   if (opt_begin("Food float", "Food drifts gently around instead of staying still.")) {

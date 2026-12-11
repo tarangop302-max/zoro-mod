@@ -348,8 +348,39 @@ void input(tenv* env) {
     eb_was_on = eb_on;    
     gdata->data.eb_eye_on = eb_on;    
     
+    /* NTL renderer: NTL's steering loop, exactly. Once at least 33 ms have
+       passed since the last tick (the tick time is taken whether or not a
+       packet goes out) the CURRENT mouse/joystick vector is turned into one of
+       251 angle steps; a packet is sent only if that step differs from the
+       last one sent (or nothing was sent yet). The eyes target (eang) is set at
+       every tick. There is no turn prediction: the head only turns when the
+       server's heading echoes arrive. */
+    const bool ntl_path = gdata->data.ntl_render && !eb_on;
+    if (ntl_path && !me->dead &&
+        (gdata->data.lsang < 0 ||
+         rt_gate(now_ms, gdata->data.rt_last_e_ms, STEER_ANGLE_MIN_MS))) {
+      gdata->data.rt_last_e_ms = now_ms;
+      gdata->data.last_e_mtm = gdata->data.ctm;
+      gdata->data.lsxm = xm;
+      gdata->data.lsym = ym;
+      float nang;
+      if ((float)xm * xm + (float)ym * ym > NTL_MOUSE_DEAD_D2) {
+        nang = atan2f((float)ym, (float)xm);
+        me->eang = nang;
+      } else
+        nang = me->wang;
+      nang = fmodf(nang, PI2);
+      if (nang < 0) nang += PI2;
+      int nsang = (int)floorf(251.0f * nang / PI2);
+      if (nsang != gdata->data.lsang) {
+        gdata->data.lsang = nsang;
+        mg_ws_send(connection, (uint8_t[]){nsang & 255}, 1,
+                   WEBSOCKET_OP_BINARY);
+      }
+    }
+
     bool want_e = false;    
-    if (xm != gdata->data.lsxm || ym != gdata->data.lsym) want_e = true;    
+    if (!ntl_path && (xm != gdata->data.lsxm || ym != gdata->data.lsym)) want_e = true;    
     /* Keep alternating even while the mouse is perfectly still. */    
     if (eb_on) want_e = true;    
     /* NTL sets snake.eang only when it sends a steering packet (below). */    

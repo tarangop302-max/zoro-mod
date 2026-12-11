@@ -19,7 +19,8 @@
    a deliberately "wrong" angle, so the model's commands would be fiction). */
 static inline bool steer_model_on(const game_data* g) {
 #if STEER_PREDICT
-  return !g->data.eb_eye_on;
+  /* NTL renderer: no prediction at all, the head follows the server's echoes. */
+  return !g->data.eb_eye_on && !g->data.ntl_render;
 #else
   (void)g;
   return false;

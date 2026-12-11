@@ -108,6 +108,34 @@ float4 fs_main(vs_output input) {
   int s = int(input.shape + 0.5);
   float sd = 0.0;
 
+  if (s == 8) {
+    // NTL food sprite: radial gradient alpha 1 -> 0.2 at 99% -> 0 at the rim.
+    // NTL draws it twice with additive blending: once at 0.75 and once at
+    // 0.75 * (0.5 + 0.5 * cos(t / 13)). Both draws are added, so one draw at
+    // the summed alpha is identical. flicker < 0 means a steady single draw.
+    float r = length(u);
+    float al = r < 0.99 ? 1.0 - 0.8 * r / 0.99
+                        : (r < 1.0 ? 0.2 * (1.0 - (r - 0.99) / 0.01) : 0.0);
+    float k = input.flicker < 0.0 ? 1.0 : 0.75 + 0.75 * input.flicker;
+    return float4(input.color.rgb, input.color.a * al * k);
+  }
+
+  if (s == 9) {
+    // NTL "Square" food texture: a hollow square with a one pixel outline.
+    // The square fills the quad's unit box (half side 1), outline inside it.
+    float sq = abs(sd_box(u, 1.0 - 0.5 * px)) - 0.5 * px;
+    float a9 = clamp(0.5 - sq / px, 0.0, 1.0);
+    return float4(input.color.rgb, input.color.a * a9);
+  }
+
+  if (s == 10) {
+    // NTL food glow sprite: radial gradient from alpha 1 at the centre to 0
+    // at the rim (the quad's unit radius), drawn very faintly.
+    float r = length(u);
+    float a10 = r < 1.0 ? 1.0 - r : 0.0;
+    return float4(input.color.rgb, input.color.a * a10);
+  }
+
   if (s == 0) {
     sd = length(p) - 0.95;
   } else if (s == 1) {

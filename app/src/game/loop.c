@@ -13,6 +13,7 @@
 #include "screenshot.h"
 #include "input.h"
 #include "kill_feed.h"
+#include "target_mark.h"
 #include "oef.h"
 #include "redraw.h"
 #include "ui_overlay.h"
@@ -91,6 +92,7 @@ void game_loop(tenv* env) {
          kill was ever captured and the death popup / gallery had nothing
          to show. */
       kill_feed_draw(env);
+      target_mark_draw(env);
       /* Recorder controls (recorder_update()/recorder_button_draw()) used
          to be called from right here, which is why the floating record
          button only ever showed up while actually connected to a match.

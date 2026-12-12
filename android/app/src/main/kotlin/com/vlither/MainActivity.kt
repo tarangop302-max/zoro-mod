@@ -317,16 +317,16 @@ class MainActivity : Activity() {
                 "One-tap HUD presets (Forest, Royal, Rainbow and more) that style the leaderboard, stats, Teammates list, centre ring and turn path.",
                 "Every option can still be tweaked afterwards."
             )),
-            ChangeSection("🐍", "Skins & NTL tags", COLOR_PURPLE, listOf(
+            ChangeSection("🐍", "Skins & tags", COLOR_PURPLE, listOf(
                 "Import and Export your saved skins as a .ntlmod file.",
-                "NTL tag size slider and a Small NTL tags option.",
-                "Free NTL tags are now loaded and shown."
+                "Tag size slider and a Small tags option.",
+                "Free tags are now loaded and shown."
             )),
             ChangeSection("🎮", "Controls & gameplay", COLOR_BLUE, listOf(
                 "Team chat can be opened and closed with a hotkey (C by default).",
                 "Zoom slider: swap sides and set the zoom speed.",
                 "Improved steering model for smoother turns at high ping.",
-                "NTL-style bot mode (grow, to-circle, coil).",
+                "Bot mode (grow, to-circle, coil).",
                 "New Heart pattern for Snakey Rain."
             )),
             ChangeSection("📡", "Connection", COLOR_RED, listOf(

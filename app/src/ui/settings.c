@@ -406,7 +406,7 @@ static void sec_general(tenv* env) {
       usrs->fps_limit = fps_values[fps_index];
     opt_end();
   }
-  if (opt_begin("NTL tag size", "Size of NTL tags on snakes and in the Skin Editor (1.00x = NTL's own size).")) {
+  if (opt_begin("Tag size", "Size of tags on snakes and in the Skin Editor (1.00x = original size).")) {
     float sz = ntl_tags_size_get();
     igSetNextItemWidth(-1);
     if (igSliderFloat("##ntl tag size", &sz, 0.5f, 3.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp))
@@ -415,33 +415,6 @@ static void sec_general(tenv* env) {
   }
   if (opt_begin("Performance mode", "Turns off shadows so the game runs smoother on weaker phones.")) {
     igCheckbox("##performance mode", &usrs->performance_mode);
-    opt_end();
-  }
-  bool lat_on = user_settings_latency_comp(usrs);
-  if (opt_begin("Latency compensation",
-                "Your turns show when the server receives them, and other snakes' heads are drawn "
-                "where the server has them now - what you see is what can hit you.")) {
-    if (igCheckbox("##latency comp", &lat_on)) user_settings_set_latency_comp(usrs, lat_on);
-    opt_end();
-  }
-  if (opt_begin("Turn delay",
-                "How much of that wait is applied: 0% shows your turns instantly, 100% exactly when "
-                "the server gets them. Keep 100% for a true picture.")) {
-    int delay_pct = user_settings_turn_delay_pct(usrs);
-    igBeginDisabled(!lat_on);
-    igSetNextItemWidth(-1);
-    if (igSliderInt("##turn delay", &delay_pct, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp))
-      user_settings_set_turn_delay_pct(usrs, delay_pct);
-    igEndDisabled();
-    opt_end();
-  }
-  if (opt_begin("NTL renderer",
-                "Simulates, steers and draws your snake exactly like the NTL mod: no latency "
-                "compensation, head lead or predicted turns - the head follows the server's "
-                "heading echoes, with NTL's own speed/eye/body smoothing and packet timing. "
-                "Off by default.")) {
-    bool ntl_r = user_settings_ntl_renderer(usrs);
-    if (igCheckbox("##ntl renderer", &ntl_r)) user_settings_set_ntl_renderer(usrs, ntl_r);
     opt_end();
   }
   if (opt_begin("Cursor size", "Size of the on-screen cursor.")) {
@@ -793,12 +766,12 @@ static void sec_mode(tenv* env, int i) {
     igCheckbox("##acc", &mode->show_accessories);
     opt_end();
   }
-  if (opt_begin("Show NTL tags", "Shows NTL players' tags on their snakes in this mode.")) {
+  if (opt_begin("Show tags", "Shows players' tags on their snakes in this mode.")) {
     bool on = ntl_tags_show_get(i);
     if (igCheckbox("##ntl tags", &on)) ntl_tags_show_set(i, on);
     opt_end();
   }
-  if (opt_begin("Small NTL tags", "Shrinks tall NTL tags to a height limit, like NTL's Small tags option. Off = full size.")) {
+  if (opt_begin("Small tags", "Shrinks tall tags to a height limit. Off = full size.")) {
     bool small = ntl_tags_small_get();
     if (igCheckbox("##ntl small tags", &small)) ntl_tags_small_set(small);
     opt_end();
@@ -815,7 +788,7 @@ static void sec_mode(tenv* env, int i) {
     igCheckbox("##player names outline", &mode->player_names_outline);
     opt_end();
   }
-  if (opt_begin("Segment separation", "Spacing between the drawn body segments of snakes. Lower = smoother, finer body (more segments to draw); 1 is the old minimum.")) {
+  if (opt_begin("Segment separation", "Spacing between the drawn body segments of snakes. Lower = smoother, finer body (more segments to draw); 1.00 is the default.")) {
     igSetNextItemWidth(-1);
     igSliderFloat("##bps", &mode->qsm, 0.4f, 4, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     opt_end();
@@ -834,9 +807,9 @@ static void sec_mode(tenv* env, int i) {
     opt_end();
   }
   if (opt_begin("High visibility skins",
-                "Only with NTL renderer on. NTL's option of the same name: ON (NTL's default) draws "
-                "every body segment with the brightest skin cell so skins look clear and bright; "
-                "OFF alternates the shaded cells along the body.")) {
+                "Draws every body segment with the brightest skin cell so skins look clear and "
+                "bright. Off alternates the shaded cells along the body. Used by the textured and "
+                "Orb render modes.")) {
     bool ntl_hvs = user_settings_ntl_hvs(usrs);
     if (igCheckbox("##ntl hvs", &ntl_hvs)) user_settings_set_ntl_hvs(usrs, ntl_hvs);
     opt_end();
@@ -966,11 +939,10 @@ static void sec_mode(tenv* env, int i) {
     igSliderFloat("##food scale", &mode->food_scale, 0.25f, 3, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     opt_end();
   }
-  if (opt_begin("NTL food texture",
-                "Only with NTL renderer on. Food texture list from the NTL mod: Default, Default "
-                "Small (smaller food), Square (hollow squares sized by Square food size). The "
-                "2016 options need images NTL downloads, so they look like Default here. Food "
-                "shader must be Solid to use this; Food scale multiplies the size.")) {
+  if (opt_begin("Food texture",
+                "Default, Default Small (smaller food) or Square (hollow squares sized by Square "
+                "food size). The two 2016 options currently look the same as Default and Default "
+                "Small. Food scale multiplies the size.")) {
     int ntl_ft = user_settings_ntl_food_tex(usrs);
     igSetNextItemWidth(-1);
     if (igCombo_Str_arr("##ntl food texture", &ntl_ft,
@@ -981,8 +953,7 @@ static void sec_mode(tenv* env, int i) {
     opt_end();
   }
   if (opt_begin("Square food size",
-                "Only with NTL renderer on and NTL food texture set to Square. Square side = food "
-                "size x this number (NTL default 0.4).")) {
+                "Size of the squares when Food texture is set to Square (default 0.40).")) {
     float ntl_sq = user_settings_ntl_sq_food_size(usrs);
     igSetNextItemWidth(-1);
     if (igSliderFloat("##ntl square food size", &ntl_sq, 0.1f, 2.0f, "%.2f",
@@ -1022,7 +993,7 @@ static const char* hotkey_desc(int i) {
     case HOTKEY_RESTART: return "Leaves this game and starts a new one.";
     case HOTKEY_QUIT: return "Leaves the game and returns to the lobby.";
     case HOTKEY_OPEN_SETTINGS: return "Opens this Settings window during a match.";
-    case HOTKEY_EYES_BACK: return "Toggles the Eyes back steering trick (from NTL).";
+    case HOTKEY_EYES_BACK: return "Toggles the Eyes back steering trick.";
     case HOTKEY_KEY_EDITOR: return "Opens the on-screen keyboard layout editor.";
     case HOTKEY_TEAM_CHAT: return "Opens or closes the TEAM CHAT window (not while typing in it).";
     default: return "";

@@ -596,8 +596,7 @@ void redraw(tenv* env) {
         float wwk = 0;
         float nkr = 0;
         float msl = o->msl;
-        float mct = 6 / ((gdata->data.ntl_render ? 1.0f : mode->qsm) *
-                         o->sep / 6.0f);
+        float mct = 6 / (mode->qsm * o->sep / 6.0f);
         /* Vlither textured spaces body segments 7:6 wider than the other
          * modes (same ratio NTL's "NTL textured" uses), so fewer
          * segments are drawn per snake. */

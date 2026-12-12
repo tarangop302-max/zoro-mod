@@ -75,6 +75,8 @@ static void net_update_owd(game_data* gdata, float rtt) {
    during a real stall, and capped below one segment so the head is never a
    whole body segment ahead of the newest body point. */
 static float net_lead_ms(game_data* gdata, snake* o) {
+  /* NTL renderer: heads sit at the server position (no latency lead). */
+  if (gdata->data.ntl_render) return 0.0f;
   if (NET_LEAD_FACTOR <= 0.0f || gdata->data.lagging || o->dead) return 0.0f;
   if (gdata->data.owd_ms <= 0) return 0.0f; /* no ping measured yet */
   float lead_ms = gdata->data.owd_ms * NET_LEAD_FACTOR;

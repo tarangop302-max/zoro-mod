@@ -588,6 +588,7 @@ void game_data_reset(tenv* env) {
     gdata->data.lb_old_idx[i] = -1;
   gdata->data.lb_serial++;
   gdata->data.lsxm = 0;
+  gdata->data.lsang = -1; /* NTL renderer: first steering packet is always sent */
   gdata->data.lsym = 0;
   gdata->data.fvx = 0;
   gdata->data.fvy = 0;

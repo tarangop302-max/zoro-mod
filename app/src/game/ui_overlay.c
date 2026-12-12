@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../user.h"
+#include "../network/server.h"
 #include "../ui/crystal_theme.h"
 #include "../arrow_styles.h"
 #include "net_graph.h"
@@ -21,6 +22,26 @@
 #include "lifetime_stats.h"
 #include "global_chat.h"
 #include "lb_text_fx.h"
+#include "../arrow_shapes.h"
+
+/* Moves a point on the touch-arrow cursor away from (k > 1) or toward (k < 1)
+   the head along the same line from the head, so the direction (and so the
+   steering) never changes. Used for both the drawn arrow and the laser so the
+   laser always ends exactly at the arrow. Kept inside the screen. */
+static void arrow_start_point(float k, float sw, float sh, float* x, float* y) {
+  if (k == 1.0f) return;
+  float sdx = *x - sw * 0.5f;
+  float sdy = *y - sh * 0.5f;
+  if (k > 1.0f) {
+    float lim_x = sw * 0.5f * 0.94f;
+    float lim_y = sh * 0.5f * 0.94f;
+    if (fabsf(sdx) * k > lim_x) k = lim_x / fabsf(sdx);
+    if (fabsf(sdy) * k > lim_y) k = lim_y / fabsf(sdy);
+    if (k < 1.0f) k = 1.0f;
+  }
+  *x = sw * 0.5f + sdx * k;
+  *y = sh * 0.5f + sdy * k;
+}
 #ifdef ANDROID
 #include "../android_glfw_shim.h"
 #endif
@@ -437,6 +458,10 @@ void ui_overlay(tenv* env) {
           laser_tx = mww2;
           laser_ty = mhh2;
         }
+        if (usrs->ctrl_mode_trackpad && !(laser_tx == mww2 && laser_ty == mhh2))
+          arrow_start_point(user_settings_get_arrow_start(usrs),
+                            (float)ctx->size[0], (float)ctx->size[1],
+                            &laser_tx, &laser_ty);
 
         /* Joystick mode: there is no cursor, so fire the laser along the
            joystick direction from the head to the screen edge. */
@@ -596,7 +621,22 @@ void ui_overlay(tenv* env) {
 
     igTextColored(hud_tint(usrs->hud_icon_color, 0.3f), "\ueaeb");
     igSameLine(0, -1);
-    igTextColored(hud_tint(usrs->hud_value_color, 0.7f), "%d", gdata->data.kills);
+    /* Battledome: the server resets kills on death and lowers them over
+       time, so show its real-time number instead of our own tally -- our
+       row on the leaderboard when we are on it, otherwise the counter the
+       server sent with our last kill (what NTL shows). */
+    int hud_kills = gdata->data.kills;
+    if (server_is_battledome(usrs->ipv4)) {
+      const int lp = gdata->data.lb_pos;
+      if (gdata->data.gotlb && lp >= 1 && lp <= NUM_LEADERBOARD_ENTRIES)
+        hud_kills = gdata->data.lb.entries[lp - 1].score;
+      else if (gdata->data.bd_k_valid)
+        hud_kills = gdata->data.bd_k_counter;
+      else
+        hud_kills = 0;
+      if (hud_kills < 0) hud_kills = 0;
+    }
+    igTextColored(hud_tint(usrs->hud_value_color, 0.7f), "%d", hud_kills);
 
     igTextColored(hud_tint(usrs->hud_icon_color, 0.3f), "\ue9d9");
     igSameLine(0, -1);
@@ -1351,6 +1391,8 @@ void ui_overlay(tenv* env) {
           && !usrs->hotkeys[HOTKEY_BOT].active && !usrs->arrow_invisible) {
         float acx = gdata->touch_ctrl.tp_cursor_x;
         float acy = gdata->touch_ctrl.tp_cursor_y;
+        arrow_start_point(user_settings_get_arrow_start(usrs), sw, sh, &acx,
+                          &acy);
 
         /* Must match the real steering vector in input.c (xm/ym =
          * cursor - center, i.e. "point toward where you're dragging").
@@ -1374,7 +1416,14 @@ void ui_overlay(tenv* env) {
 
         ImU32 border_col = IM_COL32((int)(ar*178),(int)(ag*178),(int)(ab*178), 255);
 
-        if (usr->r && usr->r->arrow_atlas_ds) {
+        if (usrs->arrow_style >= ARROW_STYLE_COUNT) {
+          /* Recolourable shape: drawn as polygons in the colour picked in
+             Settings > Controls > Arrow shapes (arrow_shape_color). Same
+             centre, rotation and width as the atlas arrows below, so Size
+             and "Grows on boost" apply to it too. */
+          arrow_shape_draw(dl, usrs->arrow_style - ARROW_STYLE_COUNT, acx, acy,
+                           cs, sn_v, aw, usrs->arrow_shape_color, 0.92f);
+        } else if (usr->r && usr->r->arrow_atlas_ds) {
           /* Textured steering arrow: whichever design is picked in
              Settings > Controls > Arrow design (usrs->arrow_style) is
              what actually gets drawn here now. qw/qh keep the same

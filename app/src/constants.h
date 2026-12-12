@@ -17,7 +17,10 @@
 #define NUM_FOOD_SIZES 17
 #define NUM_PREY_SIZES 22
 #define MAX_MINIMAP_SIZE 512
-#define ARROW_STYLE_COUNT 10
+#define ARROW_STYLE_COUNT 19 /* fixed-design arrows in arrow_atlas.png */
+#define ARROW_SHAPE_COUNT 12 /* recolourable shapes, see arrow_shapes.h */
+/* arrow_style 0..COUNT-1 = atlas arrow, COUNT..TOTAL-1 = shape (style-COUNT) */
+#define ARROW_STYLE_TOTAL (ARROW_STYLE_COUNT + ARROW_SHAPE_COUNT)
 #define TIMEOUT 5
 #define PING_SAMPLE_COUNT 8
 #define GOOD_PING 30
@@ -39,6 +42,18 @@
 #define STEER_ANGLE_MIN_MS 33.0
 /* Minimum real-time gap between boost on/off packets (was 150 ms). */
 #define STEER_BOOST_MIN_MS 50.0
+
+/* The angle gate is checked once per frame, so with 60 Hz frames (16.7 ms) a
+   33 ms gap is 33.3 ms and a tiny timing jitter pushed the packet a whole
+   frame late (50 ms). Letting the gate open this much early keeps steering at
+   2 frames instead of 3 without ever sending more than one packet per frame.
+   Not used while Eyes back is on (its model assumes NTL's 33 ms ticks). */
+#define STEER_GATE_SLACK_MS 3.0
+
+/* 1 = snap the frame step to whole display refresh periods (only with VSync
+   on) and pay the difference back gradually, so bodies and heads advance by
+   the same distance every frame instead of wobbling with timer jitter. */
+#define FRAME_STEP_SNAP 1
 
 /* 1 = my own head is steered by the server-true model (game/lag_comp.c): every
    steering byte is logged, every heading the server reports re-anchors the

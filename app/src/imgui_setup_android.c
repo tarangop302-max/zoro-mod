@@ -122,6 +122,42 @@ static bool utf8_single_cp(const char* s, unsigned int* cp) {
     return true;
 }
 
+/* Called by twindow_android.c right before the Android keyboard is requested.
+ * Hands the Java side what the focused ImGui text field holds, so the optional
+ * Native text box (Settings) can open pre-filled with it. The text is only
+ * READ here; edits come back as normal IME events. The ImGui state is checked
+ * before use and ignored if it looks wrong, in which case the box simply
+ * starts empty. */
+void android_imgui_prepare_text_entry(void) {
+    const char* text = "";
+    int len = 0;
+    int flags = 0;
+    int max_len = 0;
+    bool use_box = false;
+
+    if (g_android_app && g_android_app->userData) {
+        twindow* wnd = (twindow*)g_android_app->userData;
+        if (wnd->env && wnd->env->usr)
+            use_box = wnd->env->usr->usrs.native_text_box;
+    }
+
+    if (use_box) {
+        ImGuiContext* g = igGetCurrentContext();
+        if (g && g->ActiveId != 0 && g->InputTextState.ID == g->ActiveId) {
+            const ImGuiInputTextState* st = &g->InputTextState;
+            if (st->TextA.Data && st->TextLen > 0 && st->TextLen < 65536 &&
+                st->TextLen <= st->TextA.Size) {
+                text = st->TextA.Data;
+                len = st->TextLen;
+            }
+            flags = (int)st->Flags;
+            if (st->BufCapacity > 1 && st->BufCapacity < 1000000)
+                max_len = st->BufCapacity - 1;
+        }
+    }
+    android_jni_set_text_input_text(text, len, flags, max_len, use_box);
+}
+
 static void android_drain_ime_events(ImGuiIO* io) {
     android_ime_event event;
     while (android_jni_poll_ime_event(&event)) {
@@ -482,6 +518,12 @@ void imgui_init(tenv* env) {
 }
 
 bool g_imgui_wants_keyboard = false;
+/* True for one frame when the player tapped and a text box is (still) focused
+   afterwards -- i.e. they tapped a text field. twindow_android.c uses it to
+   ask Android for the keyboard again, because the keyboard may have been
+   dismissed (Back / hide arrow) while the field kept focus, in which case
+   g_imgui_wants_keyboard never changes and nothing else would reopen it. */
+bool g_imgui_keyboard_retap = false;
 
 void imgui_prerender(void) {
     igImplVulkan_NewFrame();
@@ -560,6 +602,13 @@ void imgui_prerender(void) {
         }
 
         g_imgui_wants_keyboard = io->WantTextInput;
+
+        /* ImGui updates WantTextInput one frame after the click that changed
+           it, so remember that a tap ended last frame and look at the flag
+           now: still true means the tap landed on / kept a text field. */
+        static bool s_tap_last_frame = false;
+        g_imgui_keyboard_retap = s_tap_last_frame && io->WantTextInput;
+        s_tap_last_frame = wnd->ui_touch.just_up;
     }
 
     igNewFrame();

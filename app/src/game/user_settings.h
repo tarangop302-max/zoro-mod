@@ -590,6 +590,56 @@ typedef struct user_settings {
   char       player_id[PLAYER_ID_LEN + 1];
   bool       player_id_force;
   char       player_id_servers[PLAYER_ID_SERVERS_MAX];
+
+  /* v2.34: colour of the recolourable arrow shapes (arrow_style >=
+     ARROW_STYLE_COUNT, see arrow_shapes.h). RGBA 0..1, edited with the same
+     igColorEdit4 picker as laser_color. Appended after player_id_servers so
+     every earlier file stays a compatible prefix (see v234_prefix in
+     read_user_settings). */
+  uint8_t    arrow_shape_reserved[8];
+  vec4       arrow_shape_color;
+
+  /* v2.35: Teammate highlight, per mode ([0]=Normal, [1]=Assist). When on,
+     JSR teammates (global_chat_is_teammate) get a green outline around their
+     snake, and they are NOT turned white by "White skin (enemies)" -- only
+     real enemies are. On by default. Appended after arrow_shape_color so
+     every earlier file stays a compatible prefix (see v235_prefix in
+     read_user_settings). The reserved block keeps sizeof(user_settings)
+     strictly larger than the previous release. */
+  uint8_t    teammate_highlight_reserved[8];
+  bool       teammate_highlight[2];
+
+  /* v2.36: "Native text box" (beta). When on, tapping a text field opens a
+     real Android text box (EditText) above the keyboard instead of typing
+     straight into the game-drawn field, so autocorrect, paste, voice typing
+     and the clipboard bar behave like any other app, and the field can never
+     end up hidden behind the keyboard. Off by default. Appended after
+     teammate_highlight so every earlier file stays a compatible prefix (see
+     v236_prefix in read_user_settings). The reserved block keeps
+     sizeof(user_settings) strictly larger than the previous release. */
+  uint8_t    native_text_box_reserved[8];
+  bool       native_text_box;
+
+  /* v2.37: Center line colour, per mode ([0]=Normal, [1]=Assist). While
+     center_line_color_set[m] is false the colour is automatic: white, or
+     black when your own snake wears a plain white skin (so the line never
+     disappears). Once you pick a colour (set = true) it is used as-is and is
+     never changed automatically. Appended after native_text_box so every
+     earlier file stays a compatible prefix (see v237_prefix in
+     read_user_settings). The reserved block keeps sizeof(user_settings)
+     strictly larger than the previous release. */
+  uint8_t    center_line_color_reserved[8];
+  float      center_line_color[2][3];
+  bool       center_line_color_set[2];
+
+  /* v2.38: Enemy skin colour. The colour "White skin (enemies)" paints every
+     enemy snake. Defaults to white (1,1,1), so existing behaviour is
+     unchanged until a colour is picked. Appended after center_line_color_set
+     so every earlier file stays a compatible prefix (see v238_prefix in
+     read_user_settings). The reserved block keeps sizeof(user_settings)
+     strictly larger than the previous release. */
+  uint8_t    enemy_skin_color_reserved[8];
+  float      enemy_skin_color[3];
 } user_settings;
 
 #define LB_ANIM_SPEED_MIN 0.5f
@@ -647,6 +697,46 @@ static inline void user_settings_set_turn_delay_pct(user_settings* s, int pct) {
   s->net_graph_reserved[1] = (uint8_t)(pct + 1);
 }
 
+/* NTL renderer options (all live in spare bytes of turn_path_reserved, so the
+   file layout is unchanged and older files read as the NTL defaults).
+   Byte [0] held the old renderer on/off toggle and is now unused.
+
+   NTL food texture ([1]): 0 Default, 1 Default Small, 2 Square,
+   3 Default 2016, 4 Default 2016 Small -- NTL's own "Food texture" list.
+   NTL's 2016 sprites are downloaded from slither.io at run time and are not
+   shipped, so 3 and 4 draw like 0 and 1.
+
+   Square food size ([2]): NTL's "Square food size" multiplier, stored as
+   round(value * 20) so 0.05 steps fit a byte. 0 (never set) means NTL's 0.4.
+
+   High visibility skins ([3]): NTL's "High visibility skins" (hvs). ON in
+   NTL by default, so the byte holds 1 when it is OFF. */
+static inline int user_settings_ntl_food_tex(const user_settings* s) {
+  int v = s->turn_path_reserved[1];
+  return (v < 0 || v > 4) ? 0 : v;
+}
+static inline void user_settings_set_ntl_food_tex(user_settings* s, int v) {
+  if (v < 0 || v > 4) v = 0;
+  s->turn_path_reserved[1] = (uint8_t)v;
+}
+static inline float user_settings_ntl_sq_food_size(const user_settings* s) {
+  int v = s->turn_path_reserved[2];
+  if (v < 2 || v > 40) return 0.4f;
+  return (float)v / 20.0f;
+}
+static inline void user_settings_set_ntl_sq_food_size(user_settings* s, float f) {
+  int v = (int)(f * 20.0f + 0.5f);
+  if (v < 2) v = 2;
+  if (v > 40) v = 40;
+  s->turn_path_reserved[2] = (uint8_t)v;
+}
+static inline bool user_settings_ntl_hvs(const user_settings* s) {
+  return s->turn_path_reserved[3] == 0;
+}
+static inline void user_settings_set_ntl_hvs(user_settings* s, bool on) {
+  s->turn_path_reserved[3] = on ? 0 : 1;
+}
+
 /* Dynamic minimap (minimap shrinks slightly as the arena shrinks). Stored in
    the third spare byte of net_graph_reserved so the file layout is unchanged;
    the byte holds 1 when the option is OFF, so existing files default to ON. */
@@ -691,6 +781,22 @@ static inline void user_settings_set_panel_alpha(user_settings* s, int slot,
   if (v < 1) v = 1;
   if (v > 100) v = 100;
   s->net_graph_reserved[4 + slot] = (uint8_t)v;
+}
+
+/* How far from the head the touch arrow is drawn, as a multiple (0.50 - 2.00).
+   Stored as percent in the spare byte net_graph_reserved[7] so the file layout
+   is unchanged; 0 (never set / older files) means 1.00 (the normal distance).
+   Only the drawing and the laser use it, steering is not affected. */
+static inline float user_settings_get_arrow_start(const user_settings* s) {
+  int v = s->net_graph_reserved[7];
+  if (v < 50 || v > 200) return 1.0f;
+  return (float)v / 100.0f;
+}
+static inline void user_settings_set_arrow_start(user_settings* s, float x) {
+  int v = (int)(x * 100.0f + 0.5f);
+  if (v < 50) v = 50;
+  if (v > 200) v = 200;
+  s->net_graph_reserved[7] = (v == 100) ? 0 : (uint8_t)v;
 }
 
 void save_user_settings(user_settings* usr_settings);

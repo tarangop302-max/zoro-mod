@@ -406,7 +406,7 @@ static void sec_general(tenv* env) {
       usrs->fps_limit = fps_values[fps_index];
     opt_end();
   }
-  if (opt_begin("NTL tag size", "Size of NTL tags on snakes and in the Skin Editor (1.00x = NTL's own size).")) {
+  if (opt_begin("Tag size", "Size of tags on snakes and in the Skin Editor (1.00x = original size).")) {
     float sz = ntl_tags_size_get();
     igSetNextItemWidth(-1);
     if (igSliderFloat("##ntl tag size", &sz, 0.5f, 3.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp))
@@ -415,24 +415,6 @@ static void sec_general(tenv* env) {
   }
   if (opt_begin("Performance mode", "Turns off shadows so the game runs smoother on weaker phones.")) {
     igCheckbox("##performance mode", &usrs->performance_mode);
-    opt_end();
-  }
-  bool lat_on = user_settings_latency_comp(usrs);
-  if (opt_begin("Latency compensation",
-                "Your turns show when the server receives them, and other snakes' heads are drawn "
-                "where the server has them now - what you see is what can hit you.")) {
-    if (igCheckbox("##latency comp", &lat_on)) user_settings_set_latency_comp(usrs, lat_on);
-    opt_end();
-  }
-  if (opt_begin("Turn delay",
-                "How much of that wait is applied: 0% shows your turns instantly, 100% exactly when "
-                "the server gets them. Keep 100% for a true picture.")) {
-    int delay_pct = user_settings_turn_delay_pct(usrs);
-    igBeginDisabled(!lat_on);
-    igSetNextItemWidth(-1);
-    if (igSliderInt("##turn delay", &delay_pct, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp))
-      user_settings_set_turn_delay_pct(usrs, delay_pct);
-    igEndDisabled();
     opt_end();
   }
   if (opt_begin("Cursor size", "Size of the on-screen cursor.")) {
@@ -571,6 +553,10 @@ static void sec_general(tenv* env) {
       save_user_settings(usrs);
       ui_key_buttons_open_editor(env);
     }
+    opt_end();
+  }
+  if (opt_begin("Native text box (beta)", "Typing opens a real Android text box above the keyboard, so autocorrect, paste and voice typing work like any other app and the field is never hidden behind the keyboard. Turn it off if typing misbehaves.")) {
+    igCheckbox("##native text box", &usrs->native_text_box);
     opt_end();
   }
   if (opt_begin("Instant restart", "After you die, jump straight into a new game without waiting.")) {
@@ -780,12 +766,12 @@ static void sec_mode(tenv* env, int i) {
     igCheckbox("##acc", &mode->show_accessories);
     opt_end();
   }
-  if (opt_begin("Show NTL tags", "Shows NTL players' tags on their snakes in this mode.")) {
+  if (opt_begin("Show tags", "Shows players' tags on their snakes in this mode.")) {
     bool on = ntl_tags_show_get(i);
     if (igCheckbox("##ntl tags", &on)) ntl_tags_show_set(i, on);
     opt_end();
   }
-  if (opt_begin("Small NTL tags", "Shrinks tall NTL tags to a height limit, like NTL's Small tags option. Off = full size.")) {
+  if (opt_begin("Small tags", "Shrinks tall tags to a height limit. Off = full size.")) {
     bool small = ntl_tags_small_get();
     if (igCheckbox("##ntl small tags", &small)) ntl_tags_small_set(small);
     opt_end();
@@ -802,9 +788,9 @@ static void sec_mode(tenv* env, int i) {
     igCheckbox("##player names outline", &mode->player_names_outline);
     opt_end();
   }
-  if (opt_begin("Segment separation", "Spacing between the drawn body segments of snakes.")) {
+  if (opt_begin("Segment separation", "Spacing between the drawn body segments of snakes. Lower = smoother, finer body (more segments to draw); 1.00 is the default.")) {
     igSetNextItemWidth(-1);
-    igSliderFloat("##bps", &mode->qsm, 1, 4, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    igSliderFloat("##bps", &mode->qsm, 0.4f, 4, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     opt_end();
   }
   if (opt_begin("Background scale", "Size of the background pattern.")) {
@@ -818,6 +804,14 @@ static void sec_mode(tenv* env, int i) {
                     (const char*[]){"Texture", "Solid", "Flat", "Rounded plain", "Squared plain",
                                     "Vlither textured", "Striped plain", "Orb"},
                     NUM_RENDER_MODES, -1);
+    opt_end();
+  }
+  if (opt_begin("High visibility skins",
+                "Draws every body segment with the brightest skin cell so skins look clear and "
+                "bright. Off alternates the shaded cells along the body. Used by the textured and "
+                "Orb render modes.")) {
+    bool ntl_hvs = user_settings_ntl_hvs(usrs);
+    if (igCheckbox("##ntl hvs", &ntl_hvs)) user_settings_set_ntl_hvs(usrs, ntl_hvs);
     opt_end();
   }
   if (opt_begin("Transparent skin", "Makes snakes see-through so you can see what is underneath.")) {
@@ -842,6 +836,27 @@ static void sec_mode(tenv* env, int i) {
     igCheckbox("##center line", &mode->center_line);
     opt_end();
   }
+  if (opt_begin("Centre line colour", "Colour of the centre line on your snake. Automatic = white, or black when your own snake has a plain white skin. Pick a colour to always use it; Auto goes back to automatic.")) {
+    igBeginDisabled(!mode->center_line);
+    if (!usrs->center_line_color_set[i]) {
+      /* Show the automatic colour (white); editing it makes it a choice. */
+      usrs->center_line_color[i][0] = 1.0f;
+      usrs->center_line_color[i][1] = 1.0f;
+      usrs->center_line_color[i][2] = 1.0f;
+    }
+    igSetNextItemWidth(-1);
+    if (igColorEdit3("##center line color", usrs->center_line_color[i],
+                     ImGuiColorEditFlags_None))
+      usrs->center_line_color_set[i] = true;
+    if (usrs->center_line_color_set[i]) {
+      if (igButton("Auto", (ImVec2){0, 0}))
+        usrs->center_line_color_set[i] = false;
+    } else {
+      igTextDisabled("Auto (white, black on a white skin)");
+    }
+    igEndDisabled();
+    opt_end();
+  }
   if (opt_begin("Centre line width", "How thick the centre line on your snake is.")) {
     igBeginDisabled(!mode->center_line);
     igSetNextItemWidth(-1);
@@ -850,8 +865,25 @@ static void sec_mode(tenv* env, int i) {
     igEndDisabled();
     opt_end();
   }
-  if (i == 1 && opt_begin("White skin (enemies)", "Draws every other snake as a plain white silhouette.")) {
+  if (i == 1 && opt_begin("White skin (enemies)", "Draws every enemy snake as a plain white silhouette. Your teammates stay as they are while Teammate highlight is on.")) {
     igCheckbox("##white skin enemies", &usrs->white_skin_enemies[1]);
+    opt_end();
+  }
+  if (i == 1 && opt_begin("Enemy skin colour", "Colour used for enemy snakes when White skin (enemies) is on. Default is white.")) {
+    igBeginDisabled(!usrs->white_skin_enemies[1]);
+    igSetNextItemWidth(-1);
+    igColorEdit3("##enemy skin color", usrs->enemy_skin_color,
+                 ImGuiColorEditFlags_None);
+    if (igButton("Reset to white", (ImVec2){0, 0})) {
+      usrs->enemy_skin_color[0] = 1.0f;
+      usrs->enemy_skin_color[1] = 1.0f;
+      usrs->enemy_skin_color[2] = 1.0f;
+    }
+    igEndDisabled();
+    opt_end();
+  }
+  if (opt_begin("Teammate highlight", "Draws a green outline around your teammates' snakes, and keeps them from turning white with White skin (enemies).")) {
+    igCheckbox("##teammate highlight", &usrs->teammate_highlight[i]);
     opt_end();
   }
   if (opt_begin("Head dot", "Draws a dot on your snake's head.")) {
@@ -907,6 +939,28 @@ static void sec_mode(tenv* env, int i) {
     igSliderFloat("##food scale", &mode->food_scale, 0.25f, 3, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     opt_end();
   }
+  if (opt_begin("Food texture",
+                "Default, Default Small (smaller food) or Square (hollow squares sized by Square "
+                "food size). The two 2016 options currently look the same as Default and Default "
+                "Small. Food scale multiplies the size.")) {
+    int ntl_ft = user_settings_ntl_food_tex(usrs);
+    igSetNextItemWidth(-1);
+    if (igCombo_Str_arr("##ntl food texture", &ntl_ft,
+                        (const char*[]){"Default", "Default Small", "Square", "Default 2016",
+                                        "Default 2016 Small"},
+                        5, 5))
+      user_settings_set_ntl_food_tex(usrs, ntl_ft);
+    opt_end();
+  }
+  if (opt_begin("Square food size",
+                "Size of the squares when Food texture is set to Square (default 0.40).")) {
+    float ntl_sq = user_settings_ntl_sq_food_size(usrs);
+    igSetNextItemWidth(-1);
+    if (igSliderFloat("##ntl square food size", &ntl_sq, 0.1f, 2.0f, "%.2f",
+                      ImGuiSliderFlags_AlwaysClamp))
+      user_settings_set_ntl_sq_food_size(usrs, ntl_sq);
+    opt_end();
+  }
   if (opt_begin("Food float", "Food drifts gently around instead of staying still.")) {
     igCheckbox("##food float", &mode->food_float);
     opt_end();
@@ -939,7 +993,7 @@ static const char* hotkey_desc(int i) {
     case HOTKEY_RESTART: return "Leaves this game and starts a new one.";
     case HOTKEY_QUIT: return "Leaves the game and returns to the lobby.";
     case HOTKEY_OPEN_SETTINGS: return "Opens this Settings window during a match.";
-    case HOTKEY_EYES_BACK: return "Toggles the Eyes back steering trick (from NTL).";
+    case HOTKEY_EYES_BACK: return "Toggles the Eyes back steering trick.";
     case HOTKEY_KEY_EDITOR: return "Opens the on-screen keyboard layout editor.";
     case HOTKEY_TEAM_CHAT: return "Opens or closes the TEAM CHAT window (not while typing in it).";
     default: return "";

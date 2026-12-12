@@ -8,6 +8,58 @@
 #include "net_graph.h"
 #include "sbot.h"
 
+#include <math.h>
+
+#if FRAME_STEP_SNAP
+/* Display-locked frame step. Under VSync every frame really is a whole number
+   of display periods long, but the clock reads that as 8.2, 8.5, 8.3 ms ...
+   and the snakes advance by slightly different distances each frame, which
+   shows up as a faint shimmer in body movement. The period is learnt from the
+   frames themselves, the step is snapped to n periods, and the difference
+   from real time is paid back gradually so no time is lost. */
+static double ft_period_ms;
+static double ft_debt_ms;
+static int ft_off_frames;
+
+static void ft_reset(void) {
+  ft_period_ms = 0;
+  ft_debt_ms = 0;
+  ft_off_frames = 0;
+}
+
+static double ft_step_ms(double raw) {
+  if (raw <= 0.0 || raw > 250.0) {
+    ft_debt_ms = 0;
+    return raw;
+  }
+  if (ft_period_ms <= 0.0) ft_period_ms = raw;
+  double ratio = raw / ft_period_ms;
+  long n = lround(ratio);
+  if (n < 1 || fabs(ratio - (double)n) > 0.35) {
+    /* Not a whole number of periods (display rate changed, or a hitch): use
+       the real step plus anything still owed. After 20 such frames in a row,
+       learn the period again. */
+    if (++ft_off_frames >= 20) {
+      ft_period_ms = raw;
+      ft_off_frames = 0;
+    }
+    double plain = raw + ft_debt_ms;
+    ft_debt_ms = 0;
+    return plain > 0.0 ? plain : 0.0;
+  }
+  ft_off_frames = 0;
+  double one = raw / (double)n;
+  ft_period_ms += (one - ft_period_ms) *
+                  (fabs(one - ft_period_ms) > 0.1 * ft_period_ms ? 0.1 : 0.02);
+  double step = (double)n * ft_period_ms;
+  ft_debt_ms += raw - step;
+  double pay = fabs(ft_debt_ms) > 4.0 * ft_period_ms ? ft_debt_ms
+                                                     : ft_debt_ms * 0.1;
+  ft_debt_ms -= pay;
+  return step + pay;
+}
+#endif
+
 void time_step(tenv* env) {
   tuser_data* usr = env->usr;
   tcontext* ctx = env->ctx;
@@ -16,6 +68,9 @@ void time_step(tenv* env) {
   double time_sec = glfwGetTime();
   double now_ms = time_sec * 1000.0;
   gdata->data.ctm = now_ms;
+  /* Every other module reads the renderer flag from here. */
+  const bool ntl = true; /* always on: no longer a setting */
+  gdata->data.ntl_render = ntl;
 
   if (gdata->data.follow_view) gdata->data.play_etm = time_sec;
 
@@ -26,6 +81,14 @@ void time_step(tenv* env) {
      shows up as tiny random speed changes frame to frame. */
   double dt_ms = now_ms - gdata->data.rt_ltm_ms;
   gdata->data.rt_ltm_ms = now_ms;
+#if FRAME_STEP_SNAP
+  /* Only meaningful when frames are paced by the display (VSync on). */
+  /* NTL renderer: NTL uses the raw frame time (performance.now delta). */
+  if (usr->usrs.vsync && !ntl)
+    dt_ms = ft_step_ms(dt_ms);
+  else
+    ft_reset();
+#endif
   gdata->data.vfr = (float)(dt_ms / 8.0);
   /* A frame longer than MAX_VFR*8 ms is caught up in one go (up to that cap)
      instead of the world slowing down every time the phone hitches. */
@@ -71,6 +134,7 @@ void oef(tenv* env) {
   game_data* gdata = &usr->gdata;
   user_settings* usrs = &usr->usrs;
   gameplay_mode* mode = usrs->modes + usrs->hotkeys[HOTKEY_ASSIST].active;
+  const bool ntl = gdata->data.ntl_render;
 
   gdata->data.gsc = usrs->smooth_zoom
                         ? glm_lerp(gdata->data.gsc, gdata->data.ms_zoom,
@@ -106,16 +170,32 @@ void oef(tenv* env) {
     float mang = gdata->data.mamu * gdata->data.vfr * o->scang * o->spang;
     float csp = o->sp * gdata->data.vfr / 4.0f;
     if (csp > o->msl) csp = o->msl;
+    /* NTL renderer: body spacing eases by a fixed 0.01 per frame (NTL does
+       it once per drawn frame), not per unit of time. */
+    const float sep_step = ntl ? 0.01f : 0.002f * gdata->data.vfr;
     if (o->sep != o->wsep) {
       if (o->sep < o->wsep) {
-        o->sep += 0.002f * gdata->data.vfr;
+        o->sep += sep_step;
         if (o->sep >= o->wsep) o->sep = o->wsep;
       } else if (o->sep > o->wsep) {
-        o->sep -= 0.002f * gdata->data.vfr;
+        o->sep -= sep_step;
         if (o->sep <= o->wsep) o->sep = o->wsep;
       }
     }
     if (!o->dead) {
+      if (ntl) {
+        /* NTL: the displayed speed (tsp = NTL's A6) moves linearly toward the
+           server speed, 0.3 per vfr unit, up and down alike. */
+        if (o->tsp != o->sp) {
+          if (o->tsp < o->sp) {
+            o->tsp += 0.3f * gdata->data.vfr;
+            if (o->tsp > o->sp) o->tsp = o->sp;
+          } else {
+            o->tsp -= 0.3f * gdata->data.vfr;
+            if (o->tsp < o->sp) o->tsp = o->sp;
+          }
+        }
+      } else {
       float rate_up = 0.05f;
       float rate_down = rate_up * 2;
 
@@ -127,6 +207,7 @@ void oef(tenv* env) {
       } else if (diff < 0.0f) {
         float factor = 1.0f - expf(-rate_down * gdata->data.vfr);
         o->tsp += diff * factor;
+      }
       }
 
       if (o->tsp > o->fsp) o->sfr += (o->tsp - o->fsp) * gdata->data.vfr * .021;
@@ -181,7 +262,20 @@ void oef(tenv* env) {
         else if (vang > 0)
           o->edir = 2;
       }
-    if (o->edir == 1) {
+    if (ntl && (o->edir == 1 || o->edir == 2)) {
+      /* NTL: eyes turn at a constant easp (0.1) per vfr unit, no ease-out. */
+      const float estep = 0.1f * gdata->data.vfr;
+      o->ehang += (o->edir == 1) ? -estep : estep;
+      if (o->ehang < 0 || o->ehang >= PI2) o->ehang = fmodf(o->ehang, PI2);
+      if (o->ehang < 0) o->ehang += PI2;
+      float vang = fmodf(o->wehang - o->ehang, PI2);
+      if (vang < 0) vang += PI2;
+      if (vang > PI) vang -= PI2;
+      if ((o->edir == 1 && vang > 0) || (o->edir == 2 && vang < 0)) {
+        o->ehang = o->wehang;
+        o->edir = 0;
+      }
+    } else if (o->edir == 1) {
       float tang = fmodf(o->wehang - o->ehang, PI2);
       if (tang < 0) tang += PI2;
       if (tang > PI) tang -= PI2;
@@ -216,7 +310,7 @@ void oef(tenv* env) {
       o->chl += csp / o->msl;
       /* The head is drawn ahead of the newest server point (latency lead);
          keep the body joined to it. */
-      head_ext_update(o);
+      if (!ntl) head_ext_update(o);
     }
     if (gdata->data.vfrb > 0) {
       int k = 0;
@@ -226,7 +320,9 @@ void oef(tenv* env) {
         if (o->pts[po_i].dying) {
           k++;
           o->pts[po_i].da += .0015 * gdata->data.vfrb;
-          if (o->pts[po_i].da >= 1) {
+          if (ntl) {
+            if (o->pts[po_i].da > 1) tdarray_remove(o->pts, j);
+          } else if (o->pts[po_i].da >= 1) {
             o->pts[po_i].da = 1;
             if (k >= 4) {
               tdarray_remove(o->pts, j);
@@ -322,7 +418,7 @@ void oef(tenv* env) {
       }
     }
     if (o->dead) {
-      o->dead_amt += gdata->data.vfr * (mode->death_effect ? 0.02f : 0.03f);
+      o->dead_amt += gdata->data.vfr * (ntl ? 0.02f : (mode->death_effect ? 0.02f : 0.03f));
       if (o->dead_amt >= 1) {
         tdarray_push(&gdata->data.pts_dp, &o->pts);
         tdarray_push(&gdata->data.gptz_dp, &o->gptz);
@@ -330,7 +426,7 @@ void oef(tenv* env) {
         tdarray_remove(gdata->data.snakes, i);
       }
     } else if (o->alive_amt != 1) {
-      o->alive_amt += gdata->data.vfr * 0.02f;
+      o->alive_amt += gdata->data.vfr * (ntl ? 0.015f : 0.02f);
       if (o->alive_amt >= 1) o->alive_amt = 1;
     }
   }

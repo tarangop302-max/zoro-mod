@@ -3,6 +3,7 @@
 #include "../external/mongoose.h"
 #include "global_chat.h"
 #include "ntl_tags.h"
+#include "target_mark.h"
 #include "ntl_emoji.h"
 #include "thermite/jsr_network.h"
 #include <stdio.h>
@@ -652,6 +653,8 @@ static bool parse_members(const char *s, size_t len) {
       ntl_normalize_chat_text(m->nick, sizeof m->nick);
       ntl_decode_chat_snapshot(m->msg, sizeof m->msg);
       ntl_normalize_chat_text(m->dt, sizeof m->dt);
+      char tar[48];
+      if (field_str(p, e, "tar", tar, sizeof tar)) target_mark_receive(tar);
       m->x = (float)field_num(p, e, "valx", 0);
       m->y = (float)field_num(p, e, "valy", 0);
       m->sid = (int)field_num(p, e, "sid", -1);
@@ -814,14 +817,18 @@ static void ntl_poll_request(tenv *env) {
   strncpy(S.request_client_id, us->ntl_client_id, sizeof S.request_client_id - 1);
   S.request_client_id[sizeof S.request_client_id - 1] = 0;
 
+  char tar[48] = "";
+  if (local) target_mark_next_outgoing(tar, sizeof tar);
+
   snprintf(
       S.request_path, sizeof S.request_path,
       "/slither/ntlplay-mt.php?auth=%s&tid=%s&nick=%s&score=%d"
       "&valx=%.0f&valy=%.0f&bot=false&sos=false&food=false&srv=%s"
-      "&sid=%d&msg=%s&rank=%d&dt=Vlither&cs=%d&tg=%d&ver=4.1&tlm=&di=1000",
+      "&sid=%d&msg=%s&rank=%d&dt=Vlither&cs=%d&tg=%d&ver=4.1&tlm=&di=1000&tar=%s",
       us->ntl_auth_key, us->ntl_team_id, nick, score, x, y, srv, sid,
       msg, rank, local ? local->accessory : 0,
-      ntl_tags_selected()); /* NTL teammates read our tag from "tg" */
+      ntl_tags_selected(), /* NTL teammates read our tag from "tg" */
+      tar);
 
   S.request_conn =
       mg_http_connect(&S.mgr, "https://ntl-slither.com", cb, NULL);
@@ -1341,7 +1348,7 @@ void ntl_team_panel(tenv *env) {
   char status_txt[96];
   ImVec4 status_col = {1.0f, 0.55f, 0.25f, 1.0f};
   if (!us->ntl_enabled) {
-    snprintf(status_txt, sizeof status_txt, "NTL chat disabled");
+    snprintf(status_txt, sizeof status_txt, "Team chat disabled");
   } else if (strlen(us->ntl_auth_key) < 16 || strlen(us->ntl_team_id) < 16) {
     snprintf(status_txt, sizeof status_txt, "Credentials required");
     status_col = (ImVec4){1.0f, 0.35f, 0.35f, 1.0f};
@@ -1367,7 +1374,7 @@ void ntl_team_panel(tenv *env) {
                S.last_http_status);
       status_col = (ImVec4){1.0f, 0.35f, 0.35f, 1.0f};
     } else {
-      snprintf(status_txt, sizeof status_txt, "Waiting for NTL server");
+      snprintf(status_txt, sizeof status_txt, "Waiting for team server");
     }
   }
 
@@ -1419,10 +1426,10 @@ void ntl_team_panel(tenv *env) {
   }
 
   /* ---- the panel: same footprint as the Settings / Controls popups ---- */
-  if (!popup_was_open) igOpenPopup_Str("NTL Team Chat", 0);
+  if (!popup_was_open) igOpenPopup_Str("Team Chat##team", 0);
   float footer_h = igGetFrameHeight() * 1.6f + style->ItemSpacing.y * 2.0f;
   crystal_panel_set_layout(0.52f, 0.88f, footer_h);
-  if (!crystal_panel_begin(env, "NTL Team Chat", "TEAM CHAT",
+  if (!crystal_panel_begin(env, "Team Chat##team", "TEAM CHAT",
                            "Map dots, chat position and online players",
                            480.0f)) {
     if (popup_was_open) { /* closed with the X / by tapping outside = Back */

@@ -685,7 +685,7 @@ static void rq_on_response(int status, const char *body, size_t bn) {
       } else if (status == 200 && bn < 64) {
         status_set("Tag list is up to date");
       } else {
-        status_set("Could not read the NTL tag list");
+        status_set("Could not read the tag list");
         s_list_next = now + 30.0;
       }
     } else if (s_rq.kind == RQ_FLIST) {
@@ -743,7 +743,7 @@ static void rq_on_response(int status, const char *body, size_t bn) {
         auth_add(s_rq.id, s_rq.md5);
         s_sel = s_rq.id;
         cfg_save();
-        status_set("Tag unlocked - announcing it to NTL players");
+        status_set("Tag unlocked - announcing it to other players");
       } else {
         char m[100];
         size_t k = bn < 60 ? bn : 60;
@@ -785,9 +785,9 @@ static void rq_on_failure(const char *why) {
     if (k != RQ_NONE) {
       char m[112];
       if (why[0])
-        snprintf(m, sizeof m, "NTL server: %s", why);
+        snprintf(m, sizeof m, "Tag server: %s", why);
       else
-        snprintf(m, sizeof m, "NTL server did not answer");
+        snprintf(m, sizeof m, "Tag server did not answer");
       status_set(m);
     }
   s_rq.kind = RQ_NONE;
@@ -942,7 +942,7 @@ static void net_pump(void) {
       s_rq.kind = RQ_NONE;
       s_rq.conn = NULL;
       if (c) c->is_closing = true;
-      status_set("NTL server timed out");
+      status_set("Tag server timed out");
     }
     return;
   }
@@ -1091,7 +1091,7 @@ static void comm_request_refresh(void) {
   s_list_next = 0.0;
   s_flist_want = true;
   s_flist_next = 0.0;
-  status_set("Syncing NTL tags...");
+  status_set("Syncing tags...");
 }
 
 /* A feed packet named a tag we have no picture for: ask for it. */
@@ -1380,7 +1380,7 @@ static void ws_callback(struct mg_connection *c, int ev, void *ev_data) {
   } else if (ev == MG_EV_ERROR) {
     if (s_sel >= 0 && !tag_open(s_sel)) { /* only matters for uploaded tags */
       char m[112];
-      snprintf(m, sizeof m, "NTL feed: %.80s", ev_data ? (const char *)ev_data : "connect failed");
+      snprintf(m, sizeof m, "Tag feed: %.80s", ev_data ? (const char *)ev_data : "connect failed");
       status_set(m);
     }
   } else if (ev == MG_EV_CLOSE) {
@@ -1461,7 +1461,7 @@ static void ws_send_position(user_settings *us, snake *me) {
     snprintf(s_reg_tc, sizeof s_reg_tc, "%s", tc);
     if (tid >= 0) {
       char m[64];
-      snprintf(m, sizeof m, "Tag #%d announced to NTL players", tid);
+      snprintf(m, sizeof m, "Tag #%d announced to other players", tid);
       status_set(m);
     }
     n += (size_t)snprintf(buf + n, sizeof buf - n, ",\"%s\",%d,%d,%d,%d,%d]", tc, tid,
@@ -1871,14 +1871,14 @@ static void tag_modals(tenv *env) {
 
   /* ---- big tag screen: every tag as a large tile, drag to scroll, tap to pick ---- */
   if (s_open_big) {
-    igOpenPopup_Str("NTL tags##big", 0);
+    igOpenPopup_Str("Tags##big", 0);
     s_open_big = false;
     s_goal_big = -1.0f;
     s_scroll_big_sel = true;
   }
   igSetNextWindowPos((ImVec2){W * 0.5f, H * 0.5f}, ImGuiCond_Always, (ImVec2){0.5f, 0.5f});
   igSetNextWindowSize((ImVec2){fminf(W * 0.62f, W - 40.0f), H * 0.88f}, ImGuiCond_Always);
-  if (igBeginPopupModal("NTL tags##big", NULL,
+  if (igBeginPopupModal("Tags##big", NULL,
                         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar |
                             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
@@ -1889,7 +1889,7 @@ static void tag_modals(tenv *env) {
     /* header */
     {
       igAlignTextToFramePadding();
-      igTextColored((ImVec4){0.80f, 0.72f, 1.0f, 1.0f}, "NTL TAGS");
+      igTextColored((ImVec4){0.80f, 0.72f, 1.0f, 1.0f}, "TAGS");
       igSameLine(0, bst->ItemSpacing.x * 2);
       bool is_status = nowb < s_status_until && s_status[0];
       if (is_status)
@@ -2031,13 +2031,13 @@ static void tag_modals(tenv *env) {
   }
 
   if (s_open_add) {
-    igOpenPopup_Str("Add NTL tag", 0);
+    igOpenPopup_Str("Add tag", 0);
     s_open_add = false;
   }
   igSetNextWindowPos(center, ImGuiCond_Always, (ImVec2){0.5f, 0.5f});
   igSetNextWindowSize((ImVec2){pw, 0}, ImGuiCond_Always);
-  if (igBeginPopupModal("Add NTL tag", NULL, wf)) {
-    igTextWrapped("Type your tag's ID and password to use it, like in NTL: \"!tag 123 password\". "
+  if (igBeginPopupModal("Add tag", NULL, wf)) {
+    igTextWrapped("Type your tag's ID and password to use it, for example: \"!tag 123 password\". "
                   "A plain ID (or the \"!loadtag ...\" line from the upload page) just downloads "
                   "the tag so you can see it.");
     igSetNextItemWidth(-1);
@@ -2114,9 +2114,9 @@ void ntl_tags_skin_editor_ui(tenv *env, float x, float y, float w) {
     else
       snprintf(val, sizeof val, "none");
     ImVec2 lw;
-    igCalcTextSize(&lw, "NTL tag", NULL, false, -1.0f);
+    igCalcTextSize(&lw, "Tag", NULL, false, -1.0f);
     ImDrawList_PushClipRect(dl, p0, (ImVec2){p0.x + w, p0.y + fh}, true);
-    ImDrawList_AddText_Vec2(dl, (ImVec2){p0.x, ty}, tcol(0.62f, 0.55f, 0.80f, 1.0f), "NTL tag", NULL);
+    ImDrawList_AddText_Vec2(dl, (ImVec2){p0.x, ty}, tcol(0.62f, 0.55f, 0.80f, 1.0f), "Tag", NULL);
     ImDrawList_AddText_Vec2(dl, (ImVec2){p0.x + lw.x + spx, ty},
                             is_status ? tcol(0.95f, 0.85f, 1.0f, 1.0f)
                                       : (s_sel >= 0 ? tcol(0.85f, 0.78f, 1.0f, 1.0f)

@@ -68,9 +68,8 @@ void time_step(tenv* env) {
   double time_sec = glfwGetTime();
   double now_ms = time_sec * 1000.0;
   gdata->data.ctm = now_ms;
-  /* Every other module reads the option from here (callback.c has no access
-     to user_settings). */
-  const bool ntl = user_settings_ntl_renderer(&usr->usrs);
+  /* Every other module reads the renderer flag from here. */
+  const bool ntl = true; /* always on: no longer a setting */
   gdata->data.ntl_render = ntl;
 
   if (gdata->data.follow_view) gdata->data.play_etm = time_sec;

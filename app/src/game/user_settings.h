@@ -697,21 +697,9 @@ static inline void user_settings_set_turn_delay_pct(user_settings* s, int pct) {
   s->net_graph_reserved[1] = (uint8_t)(pct + 1);
 }
 
-/* NTL renderer. When ON the in-game snake is simulated, steered and drawn the
-   way the NTL mod does it (no latency compensation / head lead / server-true
-   steering model / frame-step snapping, NTL's own speed, eye and body-part
-   smoothing, NTL's steering and boost packet timing). OFF by default.
-   Stored in the first byte of turn_path_reserved (unused until now), so the
-   file layout is unchanged and every existing file reads as OFF. */
-static inline bool user_settings_ntl_renderer(const user_settings* s) {
-  return s->turn_path_reserved[0] == 1;
-}
-static inline void user_settings_set_ntl_renderer(user_settings* s, bool on) {
-  s->turn_path_reserved[0] = on ? 1 : 0;
-}
-
 /* NTL renderer options (all live in spare bytes of turn_path_reserved, so the
    file layout is unchanged and older files read as the NTL defaults).
+   Byte [0] held the old renderer on/off toggle and is now unused.
 
    NTL food texture ([1]): 0 Default, 1 Default Small, 2 Square,
    3 Default 2016, 4 Default 2016 Small -- NTL's own "Food texture" list.

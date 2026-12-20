@@ -988,11 +988,6 @@ void trender(tenv* env) {
         );
 
 
-        ntl_team_draw(
-            env
-        );
-
-
         break;
 
 
@@ -1169,6 +1164,10 @@ void trender(tenv* env) {
     // usable while sitting in the lobby too.
 
     global_chat_draw(
+        env
+    );
+
+    ntl_team_draw(
         env
     );
 

@@ -29,6 +29,20 @@ void ntl_team_draw(tenv* env);
 void ntl_team_draw_minimap(tenv* env, float x, float y, float size);
 void ntl_team_consume_ui_touch(tenv* env);
 void ntl_team_panel(tenv* env);
+
+/* Show / hide (collapse) the floating NTL team chat box (Team chat hotkey). */
+void ntl_team_toggle_chat(tenv* env);
+
+/* Temporary drag / resize mode for the NTL chat + players boxes, used by the
+ * TEAM CHAT settings panel. Passing NTL_CHAT_ADJUST_NONE while a mode is
+ * active confirms and saves the new position / size. */
+typedef enum {
+    NTL_CHAT_ADJUST_NONE = 0,
+    NTL_CHAT_ADJUST_POSITION,
+    NTL_CHAT_ADJUST_SIZE
+} ntl_chat_adjust_mode;
+ntl_chat_adjust_mode ntl_team_get_adjust_mode(void);
+void ntl_team_set_adjust_mode(tenv* env, ntl_chat_adjust_mode mode);
 void ntl_team_destroy(tenv* env);
 
 /* Shared minimap marker rendering (circle/diamond/triangle

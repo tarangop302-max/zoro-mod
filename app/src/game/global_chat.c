@@ -1209,7 +1209,17 @@ void global_chat_set_adjust_mode(
     global_chat_adjust = mode;
 }
 
+/* The JSR "TEAM CHAT" window is retired -- the NTL team chat box
+ * (ntl_team.c) replaces it. Set to 1 to bring the old window back. The JSR
+ * connection itself (minimap teammate dots, SOS, teammate highlight) keeps
+ * running through global_chat_update(). */
+#define GLOBAL_CHAT_WINDOW_ENABLED 0
+
 void global_chat_draw(tenv* env) {
+    if (!GLOBAL_CHAT_WINDOW_ENABLED) {
+        return;
+    }
+
     if (!global_chat_initialized) {
         return;
     }

@@ -99,7 +99,7 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->modes[0].food_color[1] = 1;
   usr_settings->modes[0].food_color[2] = 1;
   usr_settings->modes[0].boost_type = 0;
-  usr_settings->modes[0].qsm = 0.7f; /* finer body, closer to NTL */
+  usr_settings->modes[0].qsm = 1.0f; /* the renderer's native spacing */
   usr_settings->modes[0].bg_scale = 599 / 4096.0f;
   usr_settings->modes[0].boost_strength = 1;
   usr_settings->modes[0].show_crosshair = false;
@@ -744,7 +744,6 @@ void read_user_settings(user_settings* usr_settings) {
           cols[k][c] = 1.0f;
   }
   loaded.net_graph_reserved[0] = loaded.net_graph_reserved[0] ? 1 : 0;
-  loaded.turn_path_reserved[0] = loaded.turn_path_reserved[0] == 1 ? 1 : 0;
   if (loaded.turn_path_reserved[1] > 4) loaded.turn_path_reserved[1] = 0;
   if (loaded.turn_path_reserved[2] != 0 &&
       (loaded.turn_path_reserved[2] < 2 || loaded.turn_path_reserved[2] > 40))
@@ -873,11 +872,10 @@ void read_user_settings(user_settings* usr_settings) {
      editing) must not silently re-trigger it on next launch. */
   loaded.hud_layout_edit_mode = false;
 
-  /* NTL's own chat feature is retired -- its floating HUD
-     widget is a no-op now regardless, but force this off too
-     so no saved-true value can ever re-trigger anything else
-     that might still check it. */
-  loaded.ntl_enabled = false;
+  /* NTL team chat is back. Older builds forced this off on every load (and
+     then saved that), so switch it on again; it connects only when a Team ID
+     and Auth key are filled in. */
+  loaded.ntl_enabled = true;
 
   if (loaded.arrow_style < 0 || loaded.arrow_style >= ARROW_STYLE_TOTAL)
     loaded.arrow_style = 0;

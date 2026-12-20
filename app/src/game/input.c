@@ -10,6 +10,7 @@
 #include "../user.h"    
 #include "../ui/key_buttons.h"    
 #include "global_chat.h"
+#include "ntl_team.h"
 #include "../network/server.h"
     
 /*
@@ -548,5 +549,5 @@ void input_team_chat_hotkey(tenv* env) {
   if (in_range) gdata->data.fake_key_pressed[hk->key] = false;
 
   hk->active = false;
-  if (real_pressed || fake_pressed) global_chat_toggle_open();
+  if (real_pressed || fake_pressed) ntl_team_toggle_chat(env);
 }

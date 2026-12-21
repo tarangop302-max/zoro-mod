@@ -99,7 +99,7 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->modes[0].food_color[1] = 1;
   usr_settings->modes[0].food_color[2] = 1;
   usr_settings->modes[0].boost_type = 0;
-  usr_settings->modes[0].qsm = 1.0f; /* the renderer's native spacing */
+  usr_settings->modes[0].qsm = 0.7f; /* finer body; NTL rendering's own spacing is 1.0 */
   usr_settings->modes[0].bg_scale = 599 / 4096.0f;
   usr_settings->modes[0].boost_strength = 1;
   usr_settings->modes[0].show_crosshair = false;
@@ -748,6 +748,7 @@ void read_user_settings(user_settings* usr_settings) {
   if (loaded.turn_path_reserved[2] != 0 &&
       (loaded.turn_path_reserved[2] < 2 || loaded.turn_path_reserved[2] > 40))
     loaded.turn_path_reserved[2] = 0;
+  loaded.turn_path_reserved[0] = loaded.turn_path_reserved[0] == 1 ? 1 : 0;
   loaded.turn_path_reserved[3] = loaded.turn_path_reserved[3] == 1 ? 1 : 0;
   if (loaded.net_graph_reserved[1] > 101) loaded.net_graph_reserved[1] = 0;
   if (loaded.net_graph_reserved[7] != 0 &&

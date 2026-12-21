@@ -69,7 +69,7 @@ void time_step(tenv* env) {
   double now_ms = time_sec * 1000.0;
   gdata->data.ctm = now_ms;
   /* Every other module reads the renderer flag from here. */
-  const bool ntl = true; /* always on: no longer a setting */
+  const bool ntl = user_settings_ntl_renderer(&usr->usrs);
   gdata->data.ntl_render = ntl;
 
   if (gdata->data.follow_view) gdata->data.play_etm = time_sec;

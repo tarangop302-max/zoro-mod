@@ -417,6 +417,40 @@ static void sec_general(tenv* env) {
     igCheckbox("##performance mode", &usrs->performance_mode);
     opt_end();
   }
+  bool lat_on = user_settings_latency_comp(usrs);
+  const bool ntl_r = user_settings_ntl_renderer(usrs);
+  if (opt_begin("Game rendering",
+                "Vlither: latency compensation, head lead and predicted turns - what you see is "
+                "what can hit you. NTL: simulates, steers and draws your snake like the NTL mod, "
+                "with NTL's own speed, eye and body smoothing and packet timing (no latency "
+                "compensation).")) {
+    static const char* render_names[] = {"Vlither", "NTL"};
+    int render = ntl_r ? 1 : 0;
+    igSetNextItemWidth(-1);
+    if (igCombo_Str_arr("##game rendering", &render, render_names, 2, -1))
+      user_settings_set_ntl_renderer(usrs, render == 1);
+    opt_end();
+  }
+  igBeginDisabled(ntl_r);
+  if (opt_begin("Latency compensation",
+                "Vlither rendering only. Your turns show when the server receives them, and other "
+                "snakes' heads are drawn where the server has them now - what you see is what can "
+                "hit you.")) {
+    if (igCheckbox("##latency comp", &lat_on)) user_settings_set_latency_comp(usrs, lat_on);
+    opt_end();
+  }
+  if (opt_begin("Turn delay",
+                "Vlither rendering only. How much of that wait is applied: 0% shows your turns "
+                "instantly, 100% exactly when the server gets them. Keep 100% for a true picture.")) {
+    int delay_pct = user_settings_turn_delay_pct(usrs);
+    igBeginDisabled(!lat_on);
+    igSetNextItemWidth(-1);
+    if (igSliderInt("##turn delay", &delay_pct, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp))
+      user_settings_set_turn_delay_pct(usrs, delay_pct);
+    igEndDisabled();
+    opt_end();
+  }
+  igEndDisabled();
   if (opt_begin("Cursor size", "Size of the on-screen cursor.")) {
     igSetNextItemWidth(-1);
     igSliderInt("##cursor size", &usrs->cursor_size, 16, 64, "%d px", ImGuiSliderFlags_AlwaysClamp);
@@ -788,7 +822,7 @@ static void sec_mode(tenv* env, int i) {
     igCheckbox("##player names outline", &mode->player_names_outline);
     opt_end();
   }
-  if (opt_begin("Segment separation", "Spacing between the drawn body segments of snakes. Lower = smoother, finer body (more segments to draw); 1.00 is the default.")) {
+  if (opt_begin("Segment separation", "Spacing between the drawn body segments of snakes. Lower = smoother, finer body (more segments to draw). Default 0.70; NTL rendering's own spacing is 1.00.")) {
     igSetNextItemWidth(-1);
     igSliderFloat("##bps", &mode->qsm, 0.4f, 4, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     opt_end();
@@ -807,7 +841,7 @@ static void sec_mode(tenv* env, int i) {
     opt_end();
   }
   if (opt_begin("High visibility skins",
-                "Draws every body segment with the brightest skin cell so skins look clear and "
+                "Only with NTL rendering. Draws every body segment with the brightest skin cell so skins look clear and "
                 "bright. Off alternates the shaded cells along the body. Used by the textured and "
                 "Orb render modes.")) {
     bool ntl_hvs = user_settings_ntl_hvs(usrs);
@@ -940,7 +974,7 @@ static void sec_mode(tenv* env, int i) {
     opt_end();
   }
   if (opt_begin("Food texture",
-                "Default, Default Small (smaller food) or Square (hollow squares sized by Square "
+                "Only with NTL rendering. Default, Default Small (smaller food) or Square (hollow squares sized by Square "
                 "food size). The two 2016 options currently look the same as Default and Default "
                 "Small. Food scale multiplies the size.")) {
     int ntl_ft = user_settings_ntl_food_tex(usrs);
@@ -953,7 +987,7 @@ static void sec_mode(tenv* env, int i) {
     opt_end();
   }
   if (opt_begin("Square food size",
-                "Size of the squares when Food texture is set to Square (default 0.40).")) {
+                "Only with NTL rendering and Food texture set to Square. Square side = food size x this number (default 0.40).")) {
     float ntl_sq = user_settings_ntl_sq_food_size(usrs);
     igSetNextItemWidth(-1);
     if (igSliderFloat("##ntl square food size", &ntl_sq, 0.1f, 2.0f, "%.2f",

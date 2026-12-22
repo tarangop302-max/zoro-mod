@@ -19,6 +19,10 @@ void android_jni_play_quick_sound(int id);
 /* SOS beep: kind 0 = urgent alert (teammate sent SOS), 1 = short confirm. */
 void android_jni_play_sos_beep(int kind);
 
+/* NTL sound effects (bundled mp3s): 0 = incoming SOS, 1 = new player joined,
+   2 = chat message. Fire-and-forget. */
+void android_jni_play_ntl_sound(int id);
+
 /* Background play: tells GameActivity whether a live run is in progress
    (alive, connected). Only reported on change. */
 void android_jni_set_run_active(bool active);

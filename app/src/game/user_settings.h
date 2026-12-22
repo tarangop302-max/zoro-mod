@@ -640,6 +640,39 @@ typedef struct user_settings {
      strictly larger than the previous release. */
   uint8_t    enemy_skin_color_reserved[8];
   float      enemy_skin_color[3];
+
+  /* v2.39: NTL team chat look + players box.
+     ntl_chat_opacity: background opacity of the TEAM CHAT box (text stays
+       fully visible). Default 0.20 = almost transparent.
+     ntl_chat_text_scale / ntl_players_text_scale: user multiplier on top of
+       the automatic text size, which already follows the box size.
+     ntl_chat_font: index into ntl_font_defs (game/ntl_fonts.h); used by both
+       boxes.
+     ntl_players_visible: show the players box.
+     ntl_players_stats: players box shows score / rank / ms (and FPS for
+       yourself) next to each name instead of names only.
+     ntl_players_pos_custom / ntl_players_size_custom: false = the box sits
+       just below the leaderboard at the leaderboard's width and text size;
+       true = use ntl_players_rel_x/y (position) or ntl_players_rel_w/h
+       (size) as dragged by the player.
+     Appended after enemy_skin_color so every earlier file stays a compatible
+     prefix (see v239_prefix in read_user_settings). The reserved block keeps
+     sizeof(user_settings) strictly larger than the previous release. */
+  uint8_t    ntl_ui_reserved[8];
+  float      ntl_chat_opacity;
+  float      ntl_chat_text_scale;
+  float      ntl_players_text_scale;
+  int        ntl_chat_font;
+  bool       ntl_players_visible;
+  bool       ntl_players_stats;
+  bool       ntl_players_pos_custom;
+  bool       ntl_players_size_custom;
+  /* NTL sound effects (bundled mp3s from the NTL extension). */
+  bool       ntl_beep_sos;         /* incoming SOS            (default on)  */
+  bool       ntl_beep_new_player;  /* a player joins the team (default off) */
+  bool       ntl_beep_chat;        /* incoming chat message   (default off) */
+  bool       ntl_sos_send_help;    /* turning SOS on also posts "Help me!"
+                                      (default on)                          */
 } user_settings;
 
 #define LB_ANIM_SPEED_MIN 0.5f

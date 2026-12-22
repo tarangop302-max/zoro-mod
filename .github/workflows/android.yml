@@ -175,6 +175,11 @@ jobs:
               "$ASSETS/fonts/" || true
           fi
 
+          if [ -d "app/res/sounds" ]; then
+            mkdir -p "$ASSETS/sounds"
+            cp app/res/sounds/*.mp3 "$ASSETS/sounds/"
+          fi
+
           if [ -d "app/res/textures" ]; then
             cp -r app/res/textures/. \
               "$ASSETS/textures/"

@@ -11,6 +11,7 @@
 
 #include "game/game_data.h"
 #include "game/user_settings.h"
+#include "game/ntl_fonts.h"
 
 // JSR Team Chat
 #include "thermite/tchat.h"
@@ -23,6 +24,10 @@ TDEF_USER_DATA({
     ImFont* regular_font[NUM_FONT_SIZES];
     ImFont* mono_font_bold[NUM_FONT_SIZES];
     ImFont* regular_font_bold[NUM_FONT_SIZES];
+    /* NTL team chat fonts (see game/ntl_fonts.h). Entries 0/1 are filled
+       from regular/mono; the rest are loaded at start-up. */
+    ImFont* ntl_font[NTL_FONT_COUNT];
+    ImFont* ntl_font_bold[NTL_FONT_COUNT];
   } imgui_data;
 
   struct {

@@ -102,4 +102,22 @@ void global_chat_destroy(tenv* env);
 /* Re-read quick_msgs.txt on next use (after a backup import). */
 void global_chat_reload_quick_msgs(void);
 
+/* Quick messages (the 4 one-tap slots saved in quick_msgs.txt), shared with
+ * the NTL team chat box so both show the same buttons.
+ * global_chat_qm_get copies slot's button label / chat text into the buffers
+ * (always NUL-terminated). global_chat_qm_set stores and saves them. */
+#define GLOBAL_CHAT_QM_SLOTS 4
+void global_chat_qm_get(int slot, char* label, int label_cap,
+                        char* text, int text_cap);
+void global_chat_qm_set(int slot, const char* label, const char* text);
+
+/* Toggle our own SOS signal (5 minutes or until cancelled, same as the old
+ * SOS tab). Plays the short confirm beep when it turns on. Returns true if
+ * SOS is now active. */
+bool global_chat_sos_toggle(void);
+
+/* Beep for an SOS received from a teammate (kind 0 = urgent alert), obeying
+ * the saved "SOS sound" option. */
+void global_chat_sos_alert_beep(void);
+
 #endif

@@ -323,6 +323,10 @@ void android_jni_play_sos_beep(int kind) {
     ajni_call_activity_int("playSosBeep", kind);
 }
 
+void android_jni_play_ntl_sound(int id) {
+    ajni_call_activity_int("playNtlSound", id);
+}
+
 void android_jni_set_run_active(bool active) {
     ajni_call_activity_int("setRunActive", active ? 1 : 0);
 }

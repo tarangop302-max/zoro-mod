@@ -333,7 +333,9 @@ static void gc_play_quick_sound(int id) {
  * kind 1 = short confirmation (we sent / are testing our own). */
 static void gc_play_sos_beep(int kind) {
 #ifdef ANDROID
-    android_jni_play_sos_beep(kind);
+    /* The urgent alert is the NTL sos.mp3; the short confirm stays a tone. */
+    if (kind == 0) android_jni_play_ntl_sound(0);
+    else android_jni_play_sos_beep(kind);
 #else
     (void)kind;
 #endif
@@ -1673,6 +1675,37 @@ static void gc_toggle_sos(void) {
             gc_play_sos_beep(1);
         }
     }
+}
+
+void global_chat_qm_get(int slot, char* label, int label_cap,
+                        char* text, int text_cap) {
+    if (label != NULL && label_cap > 0) label[0] = '\0';
+    if (text != NULL && text_cap > 0) text[0] = '\0';
+    if (slot < 0 || slot >= GC_QM_COUNT) return;
+    gc_qm_ensure_loaded();
+    if (label != NULL && label_cap > 0)
+        snprintf(label, (size_t)label_cap, "%s", gc_qm_label[slot]);
+    if (text != NULL && text_cap > 0)
+        snprintf(text, (size_t)text_cap, "%s", gc_qm_text[slot]);
+}
+
+void global_chat_qm_set(int slot, const char* label, const char* text) {
+    if (slot < 0 || slot >= GC_QM_COUNT) return;
+    gc_qm_ensure_loaded();
+    snprintf(gc_qm_label[slot], GC_QM_LABEL_LEN, "%s", label ? label : "");
+    snprintf(gc_qm_text[slot], GC_QM_TEXT_LEN, "%s", text ? text : "");
+    gc_qm_save();
+}
+
+bool global_chat_sos_toggle(void) {
+    gc_qm_ensure_loaded();
+    gc_toggle_sos();
+    return global_chat_is_sos_active();
+}
+
+void global_chat_sos_alert_beep(void) {
+    gc_qm_ensure_loaded();
+    if (gc_sos_sound) gc_play_sos_beep(0);
 }
 
 static void gc_toggle_adjust(tenv* env, global_chat_adjust_mode mode) {

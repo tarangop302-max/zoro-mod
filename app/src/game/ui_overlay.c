@@ -397,6 +397,12 @@ static void lb_shift_alpha(ImDrawList* dl, int v0, int v1, float dy, float a) {
   }
 }
 
+static ui_leaderboard_rect s_lb_rect;
+
+void ui_overlay_get_leaderboard_rect(ui_leaderboard_rect* out) {
+  if (out) *out = s_lb_rect;
+}
+
 void ui_overlay(tenv* env) {
   tuser_data* usr = env->usr;
   tcontext* ctx = env->ctx;
@@ -719,6 +725,7 @@ void ui_overlay(tenv* env) {
         usr->imgui_data.mono_font_bold[usrs->lb_font_size]->LegacySize *
         lb_scale;
     float lb_bottom_y = style->WindowPadding.y;
+    s_lb_rect.valid = false;
 
     if (gdata->data.gotlb) {
       igPushFont(usr->imgui_data.mono_font[usrs->lb_font_size], lb_size);
@@ -970,6 +977,8 @@ void ui_overlay(tenv* env) {
       }
 
       lb_bottom_y = igGetCursorPosY();
+      s_lb_rect = (ui_leaderboard_rect){true, lb_x, lb_y, lb_box_w, lb_bottom_y,
+                                        lb_size};
 
 #ifdef ANDROID
       static int s_lb_edit_action = 0;
@@ -1022,7 +1031,8 @@ void ui_overlay(tenv* env) {
         }
       }
 
-      if (teammate_count > 0) {
+      /* The NTL players box takes this spot when it is showing. */
+      if (teammate_count > 0 && !ntl_team_players_box_active(env)) {
         igPushFont(usr->imgui_data.mono_font[usrs->lb_font_size], lb_size);
 
         ImVec2 tm_nksize;

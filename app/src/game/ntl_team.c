@@ -5,11 +5,17 @@
 #include "ntl_tags.h"
 #include "target_mark.h"
 #include "ntl_emoji.h"
+#include "ntl_fonts.h"
+#ifdef ANDROID
+#include "../android_jni.h"
+#endif
+#include "ui_overlay.h"
 #include "thermite/jsr_network.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <strings.h>
 #include <math.h>
 #ifdef ANDROID
 #include "../android_glfw_shim.h"
@@ -18,6 +24,7 @@
 #include "../ui/crystal_theme.h"
 #include "../ui/lobby_bg.h"
 #include "../ui/settings.h"
+#include <time.h>
 
 #ifndef IM_COL32
 #define IM_COL32(R,G,B,A) crystal_tint_u32((((ImU32)(A)<<24)|((ImU32)(B)<<16)|((ImU32)(G)<<8)|((ImU32)(R))))
@@ -39,6 +46,8 @@ typedef struct {
   char nick[64], msg[NTL_CHAT_SNAPSHOT_MAX], srv[64], dt[128];
   float x, y;
   int sid, score, rank;
+  bool sos;       /* teammate has SOS on (if the feed reports it)  */
+  int ping, fps;  /* -1 = not reported by the feed                 */
 } ntl_member;
 typedef struct {
   struct mg_mgr mgr;
@@ -51,7 +60,7 @@ typedef struct {
   char input[256]; bool chat_open; bool players_open;
   char request_path[NTL_URL_MAX]; int last_http_status; bool last_request_ok;
   int consecutive_failures;
-  struct { char nick[64], text[256]; double time; } history[NTL_CHAT_HISTORY_MAX];
+  struct { char nick[64], text[256]; double time; unsigned long seq; bool own; } history[NTL_CHAT_HISTORY_MAX];
   int history_count, history_start;
   char profile_name[MAX_NTL_TEAM_NAME + 1];
   bool chat_restore_size;
@@ -81,8 +90,32 @@ typedef struct {
   char emoji_input[24];
   int emoji_status; /* 0 none, 1 applied, 2 not in list */
   long total_msgs, seen_total; /* unread badge on the collapsed chat pill */
-  int adjust; /* ntl_chat_adjust_mode */
-  float adj_chat[4], adj_players[4];
+  int adjust; /* ntl_chat_adjust_mode (any non-NONE = edit layout) */
+
+  /* ---- chat box UI state (v2.39) ---- */
+  unsigned long msg_seq;       /* sequence number of the newest message      */
+  unsigned long last_seen_seq; /* newest message the player has been shown   */
+  bool viewing;                /* chat list was on screen last frame         */
+  bool div_active, div_scroll; /* NEW MESSAGES line                          */
+  unsigned long div_after;     /* line sits before the first seq > div_after */
+  int box_view;                /* 0 = chat, 1 = options                      */
+  bool players_edit;           /* move / resize the players box in-game      */
+  int drag_kind;               /* 1 chat move, 2 chat resize, 3 players move,
+                                  4 players resize, 5 pill move              */
+  bool drag_moved;
+  ImVec2 drag_pos0, drag_size0;
+  /* SOS */
+  /* previous feed snapshot, to spot who just turned SOS on / who just joined */
+  char prev_nick[NTL_MAX_TEAM][64];
+  bool prev_sos[NTL_MAX_TEAM];
+  int prev_n;
+  bool beep_sos, beep_player, beep_chat; /* copied from settings each frame */
+  double chat_beep_t;
+  double sos_msg_until;        /* banner for an "SOS" chat message           */
+  char sos_msg_name[64];
+  double sos_beep_t;
+  bool jump_show;              /* "N new messages" bar was showing          */
+  int open_grace;              /* frames to wait before trusting at_bottom   */
 } ntl_state;
 static ntl_state S;
 
@@ -91,6 +124,9 @@ static float ntl_clampf(float v, float lo, float hi) {
   return v < lo ? lo : (v > hi ? hi : v);
 }
 static bool ntl_feed_is_fresh(void);
+static void ntl_sos_alert_beep(void);
+static void ntl_play_sound(int id);
+static bool ntl_msg_is_sos(const char *t);
 static void ntl_queue_message(const user_settings *us);
 static const char *ntl_clean_name(const char *name);
 static void ntl_reset_feed(bool clear_history);
@@ -188,6 +224,20 @@ static bool field_str(const char *a, const char *b, const char *key,
 
   out[n] = 0;
   return true;
+}
+/* "key": true / false / "true" / 1 -> 1, anything else present -> 0,
+ * absent -> -1. */
+static int field_bool(const char *a, const char *b, const char *key) {
+  char pattern[64];
+  snprintf(pattern, sizeof pattern, "\"%s\"", key);
+  const char *q = strstr(a, pattern);
+  if (!q || q >= b) return -1;
+  q = strchr(q, ':');
+  if (!q || q >= b) return -1;
+  q++;
+  while (q < b && (isspace((unsigned char)*q) || *q == '"')) q++;
+  if (q >= b) return -1;
+  return (*q == 't' || *q == 'T' || *q == '1') ? 1 : 0;
 }
 static double field_num(const char *a, const char *b, const char *key, double fallback) {
   char pattern[64];
@@ -390,8 +440,22 @@ static void add_history(const char *nick, const char *text) {
   strncpy(S.history[idx].text, clean_text, sizeof S.history[idx].text - 1);
   S.history[idx].text[sizeof S.history[idx].text - 1] = 0;
   S.history[idx].time = mg_millis() / 1000.0;
-  S.scroll_chat_bottom = true;
+  S.history[idx].seq = ++S.msg_seq;
+  S.history[idx].own = S.last_nickname[0] && !strcmp(clean_nick, S.last_nickname);
   S.total_msgs++;
+  if (!S.history[idx].own) {
+    if (ntl_msg_is_sos(clean_text)) {
+      S.sos_msg_until = mg_millis() / 1000.0 + 30.0;
+      snprintf(S.sos_msg_name, sizeof S.sos_msg_name, "%s", clean_nick);
+      ntl_sos_alert_beep();
+    } else if (S.beep_chat) {
+      double t = mg_millis() / 1000.0;
+      if (t - S.chat_beep_t > 0.25) {
+        S.chat_beep_t = t;
+        ntl_play_sound(2);
+      }
+    }
+  }
 }
 
 static void ntl_message_key(const char *nick, char *out, size_t cap) {
@@ -582,6 +646,7 @@ static void ntl_reset_feed(bool clear_history) {
   S.consecutive_failures = 0;
   S.last_sent_text[0] = 0;
   S.last_sent_time = 0.0;
+  S.prev_n = 0;
   if (clear_history) {
     memset(S.history, 0, sizeof S.history);
     S.history_count = 0;
@@ -589,6 +654,12 @@ static void ntl_reset_feed(bool clear_history) {
     S.scroll_chat_bottom = false;
     S.total_msgs = 0;
     S.seen_total = 0;
+    S.msg_seq = 0;
+    S.last_seen_seq = 0;
+    S.div_active = false;
+    S.div_scroll = false;
+    S.viewing = false;
+    S.jump_show = false;
   }
 }
 
@@ -666,6 +737,9 @@ static bool parse_members(const char *s, size_t len) {
       m->sid = (int)field_num(p, e, "sid", -1);
       m->score = (int)field_num(p, e, "score", 0);
       m->rank = (int)field_num(p, e, "rank", 0);
+      m->sos = field_bool(p, e, "sos") == 1;
+      m->ping = (int)field_num(p, e, "ping", -1);
+      m->fps = (int)field_num(p, e, "fps", -1);
 
       if (S.inflight_msg[0] && strlen(m->nick) >= 8 &&
           !strncmp(m->nick, S.request_client_id, 8) &&
@@ -829,9 +903,10 @@ static void ntl_poll_request(tenv *env) {
   snprintf(
       S.request_path, sizeof S.request_path,
       "/slither/ntlplay-mt.php?auth=%s&tid=%s&nick=%s&score=%d"
-      "&valx=%.0f&valy=%.0f&bot=false&sos=false&food=false&srv=%s"
+      "&valx=%.0f&valy=%.0f&bot=false&sos=%s&food=false&srv=%s"
       "&sid=%d&msg=%s&rank=%d&dt=Vlither&cs=%d&tg=%d&ver=4.1&tlm=&di=1000&tar=%s",
-      us->ntl_auth_key, us->ntl_team_id, nick, score, x, y, srv, sid,
+      us->ntl_auth_key, us->ntl_team_id, nick, score, x, y,
+      global_chat_is_sos_active() ? "true" : "false", srv, sid,
       msg, rank, local ? local->accessory : 0,
       ntl_tags_selected(), /* NTL teammates read our tag from "tg" */
       tar);
@@ -842,6 +917,25 @@ static void ntl_poll_request(tenv *env) {
   S.request_started = mg_millis() / 1000.0;
   if (!S.request_active) ntl_schedule_retry(S.request_started);
 }
+/* Beep for an SOS from a teammate; at most once every 3 s so the feed flag and
+ * "SOS" / "Help me!" chat message that go out together only sound once. */
+static void ntl_sos_alert_beep(void) {
+  if (!S.beep_sos) return;
+  double now = mg_millis() / 1000.0;
+  if (now - S.sos_beep_t < 3.0) return;
+  S.sos_beep_t = now;
+  ntl_play_sound(0);
+}
+
+/* 0 = incoming SOS, 1 = new player, 2 = chat message (bundled NTL mp3s). */
+static void ntl_play_sound(int id) {
+#ifdef ANDROID
+  android_jni_play_ntl_sound(id);
+#else
+  (void)id;
+#endif
+}
+
 void ntl_team_init(tenv *env) {
   memset(&S, 0, sizeof S);
   mg_mgr_init(&S.mgr);
@@ -912,6 +1006,36 @@ void ntl_team_update(tenv *env) {
     if (S.request_active && S.next_poll < now + NTL_POLL_SECONDS)
       S.next_poll = now + NTL_POLL_SECONDS;
   }
+  /* Sounds, like the NTL extension: a teammate whose SOS flag just went from
+     off to on beeps once (never for yourself), and so does someone who just
+     joined the team. Both compare against the previous feed snapshot, so the
+     first load after connecting stays silent. */
+  S.beep_sos = us->ntl_beep_sos;
+  S.beep_player = us->ntl_beep_new_player;
+  S.beep_chat = us->ntl_beep_chat;
+  bool sos_started = false, player_joined = false;
+  for (int i = 0; i < S.count; ++i) {
+    const char *nm = ntl_clean_name(S.members[i].nick);
+    if (us->nickname[0] && !strcmp(nm, us->nickname)) continue;
+    int j = -1;
+    for (int k = 0; k < S.prev_n; ++k)
+      if (!strcmp(S.prev_nick[k], S.members[i].nick)) { j = k; break; }
+    if (S.prev_n > 0) {
+      if (j < 0) {
+        player_joined = true;
+        if (S.members[i].sos) sos_started = true;
+      } else if (S.members[i].sos && !S.prev_sos[j]) {
+        sos_started = true;
+      }
+    }
+  }
+  S.prev_n = S.count < NTL_MAX_TEAM ? S.count : NTL_MAX_TEAM;
+  for (int i = 0; i < S.prev_n; ++i) {
+    snprintf(S.prev_nick[i], sizeof S.prev_nick[i], "%s", S.members[i].nick);
+    S.prev_sos[i] = S.members[i].sos;
+  }
+  if (sos_started) ntl_sos_alert_beep();
+  else if (player_joined && S.beep_player) ntl_play_sound(1);
 }
 static void normalize_server(char *out, size_t cap, const char *in) {
   if (!out || cap == 0) return;
@@ -1321,31 +1445,110 @@ static ImU32 ntl_name_u32(const char *name) {
   return igColorConvertFloat4ToU32(c);
 }
 
-static void ntl_frame(ImDrawList *dl, ImVec2 a, ImVec2 b, float u, float header_h) {
-  float rnd = 16.0f * u;
-  ImDrawList_AddRectFilled(dl, a, b, IM_COL32(15, 10, 30, 232), rnd, 0);
-  ImDrawList_AddRectFilled(dl, a, (ImVec2){b.x, a.y + header_h},
-                           IM_COL32(70, 42, 130, 215), rnd,
-                           ImDrawFlags_RoundCornersTop);
-  ImDrawList_AddRect(dl, a, b, IM_COL32(176, 148, 245, 120), rnd, 0, 1.5f * u);
+/* ---------------------------------------------------------------------
+ * Drawing helpers. Everything in the two boxes is sized from one font size
+ * (fs, in pixels) so the whole box -- text, buttons, padding -- scales as one
+ * piece when the box is resized. Dear ImGui 1.92 renders any font at any
+ * size, so fs can be any float.
+ * ------------------------------------------------------------------- */
+#define NTL_RGBA(r, g, b, a) \
+  ((((ImU32)(a)) << 24) | (((ImU32)(b)) << 16) | (((ImU32)(g)) << 8) | ((ImU32)(r)))
+
+static ImU32 ntl_a(int r, int g, int b, float a) { /* tinted, alpha 0..1 */
+  if (a < 0.0f) a = 0.0f;
+  if (a > 1.0f) a = 1.0f;
+  return IM_COL32(r, g, b, (int)(a * 255.0f + 0.5f));
 }
 
-static bool ntl_pill(ImDrawList *dl, const char *id, const char *label,
-                     ImVec2 pos, ImVec2 size, bool active, float rnd) {
+static ImFont *ntl_pick_font(tenv *env, int idx, bool bold) {
+  tuser_data *u = env->usr;
+  if (idx < 0 || idx >= NTL_FONT_COUNT) idx = NTL_FONT_DEFAULT;
+  ImFont *f = bold ? u->imgui_data.ntl_font_bold[idx] : u->imgui_data.ntl_font[idx];
+  if (!f) f = bold ? u->imgui_data.regular_font_bold[0] : u->imgui_data.regular_font[0];
+  return f;
+}
+
+/* Whole-pixel text sizes only: a box being dragged to a new size changes fs
+ * continuously, and every distinct size would otherwise be baked into the
+ * font atlas separately. */
+static float ntl_px(float px) {
+  px = floorf(px + 0.5f);
+  return px < 6.0f ? 6.0f : px;
+}
+
+static ImVec2 ntl_measure(ImFont *f, float px, const char *t, float wrap) {
+  ImVec2 sz;
+  px = ntl_px(px);
+  igPushFont(f, px);
+  igCalcTextSize(&sz, t, NULL, false, wrap > 0.0f ? wrap : -1.0f);
+  igPopFont();
+  return sz;
+}
+
+/* Text with a soft drop shadow, so it stays readable over the game when the
+ * box background is nearly transparent. wrap <= 0 = no wrapping. */
+static void ntl_text(ImDrawList *dl, ImFont *f, float px, ImVec2 p, ImU32 col,
+                     const char *t, float wrap, bool shadow) {
+  float w = wrap > 0.0f ? wrap : 0.0f;
+  px = ntl_px(px);
+  if (shadow) {
+    float o = fmaxf(1.0f, px * 0.065f);
+    unsigned al = (unsigned)(((col >> 24) & 0xFFu) * 0.85f);
+    ImDrawList_AddText_FontPtr(dl, f, px, (ImVec2){p.x + o, p.y + o},
+                               NTL_RGBA(0, 0, 0, al), t, NULL, w, NULL);
+  }
+  ImDrawList_AddText_FontPtr(dl, f, px, p, col, t, NULL, w, NULL);
+}
+
+static void ntl_text_c(ImDrawList *dl, ImFont *f, float px, ImVec2 a, ImVec2 b,
+                       ImU32 col, const char *t, bool shadow) {
+  ImVec2 ts = ntl_measure(f, px, t, 0.0f);
+  ntl_text(dl, f, px, (ImVec2){a.x + (b.x - a.x - ts.x) * 0.5f,
+                               a.y + (b.y - a.y - ts.y) * 0.5f},
+           col, t, 0.0f, shadow);
+}
+
+/* Panel background. Only the backgrounds follow the opacity slider; text and
+ * controls stay readable. */
+static void ntl_frame(ImDrawList *dl, ImVec2 a, ImVec2 b, float fs,
+                      float header_h, float op, bool glow) {
+  float rnd = 0.85f * fs;
+  ImDrawList_AddRectFilled(dl, a, b, ntl_a(15, 10, 30, 0.91f * op), rnd, 0);
+  ImDrawList_AddRectFilled(dl, a, (ImVec2){b.x, a.y + header_h},
+                           ntl_a(70, 42, 130, 0.84f * op), rnd,
+                           ImDrawFlags_RoundCornersTop);
+  ImDrawList_AddRect(dl, a, b,
+                     glow ? ntl_a(120, 230, 160, 0.9f)
+                          : ntl_a(176, 148, 245, 0.18f + 0.30f * op),
+                     rnd, 0, fmaxf(1.0f, fs * (glow ? 0.12f : 0.075f)));
+}
+
+/* Rounded button with a centred label. ca = control alpha (controls fade
+ * less than the panel so they stay usable). */
+static bool ntl_chip(ImDrawList *dl, ImFont *f, float px, const char *id,
+                     const char *label, ImVec2 pos, ImVec2 size, ImU32 bg,
+                     ImU32 hot, ImU32 fg, float rnd) {
   igSetCursorScreenPos(pos);
   bool clicked = igInvisibleButton(id, size, 0);
-  bool hot = igIsItemHovered(0) || igIsItemActive();
-  ImU32 bg = active ? IM_COL32(135, 78, 235, 240)
-           : hot    ? IM_COL32(100, 72, 170, 235)
-                    : IM_COL32(48, 36, 82, 225);
+  bool is_hot = igIsItemHovered(0) || igIsItemActive();
   ImDrawList_AddRectFilled(dl, pos, (ImVec2){pos.x + size.x, pos.y + size.y},
-                           bg, rnd, 0);
-  ImVec2 ts;
-  igCalcTextSize(&ts, label, NULL, false, -1.0f);
-  ImDrawList_AddText_Vec2(
-      dl, (ImVec2){pos.x + (size.x - ts.x) * 0.5f, pos.y + (size.y - ts.y) * 0.5f},
-      IM_COL32(244, 238, 255, 255), label, NULL);
+                           is_hot ? hot : bg, rnd, 0);
+  ntl_text_c(dl, f, px, pos, (ImVec2){pos.x + size.x, pos.y + size.y}, fg,
+             label, false);
   return clicked;
+}
+
+typedef struct {
+  float x0, x1, x, y, rowh, gap;
+} ntl_flow;
+static ImVec2 ntl_flow_next(ntl_flow *fl, float w) {
+  if (fl->x > fl->x0 && fl->x + w > fl->x1) {
+    fl->x = fl->x0;
+    fl->y += fl->rowh + fl->gap;
+  }
+  ImVec2 p = {fl->x, fl->y};
+  fl->x += w + fl->gap;
+  return p;
 }
 
 static void ntl_win_rect(ImGuiViewport *vp, float rx, float ry, float rw,
@@ -1360,62 +1563,174 @@ static void ntl_win_rect(ImGuiViewport *vp, float rx, float ry, float rw,
                       vp->WorkPos.y + vp->WorkSize.y - size->y);
 }
 
-static void ntl_track_rect(ImGuiViewport *vp, float out[4]) {
-  ImVec2 p, s;
-  igGetWindowPos(&p);
-  igGetWindowSize(&s);
+/* Drag handle. Call right after the InvisibleButton that is the handle.
+ * `kind` identifies the handle (S.drag_kind). While the finger / mouse is
+ * dragging, out_dx/out_dy are the offset from where it went down. Returns
+ * true while dragging. *released is set on the frame a real drag ends. */
+static bool ntl_drag(int kind, ImVec2 cur_pos, ImVec2 cur_size, float *out_dx,
+                     float *out_dy, bool *released) {
+  ImGuiIO *io = igGetIO_Nil();
+  if (released) *released = false;
+  if (igIsItemActivated()) {
+    S.drag_kind = kind;
+    S.drag_moved = false;
+    S.drag_pos0 = cur_pos;
+    S.drag_size0 = cur_size;
+  }
+  bool dragging = false;
+  if (igIsItemActive() && S.drag_kind == kind) {
+    float dx = io->MousePos.x - io->MouseClickedPos[0].x;
+    float dy = io->MousePos.y - io->MouseClickedPos[0].y;
+    if (!S.drag_moved && (fabsf(dx) > io->MouseDragThreshold ||
+                          fabsf(dy) > io->MouseDragThreshold))
+      S.drag_moved = true;
+    if (S.drag_moved) {
+      *out_dx = dx;
+      *out_dy = dy;
+      dragging = true;
+    }
+  }
+  if (igIsItemDeactivated() && S.drag_kind == kind) {
+    if (released) *released = S.drag_moved;
+    S.drag_kind = 0;
+  }
+  return dragging;
+}
+
+static void ntl_store_rect(ImGuiViewport *vp, ImVec2 pos, ImVec2 size,
+                           float *rx, float *ry, float *rw, float *rh) {
   if (vp->WorkSize.x <= 0 || vp->WorkSize.y <= 0) return;
-  out[0] = (p.x - vp->WorkPos.x) / vp->WorkSize.x;
-  out[1] = (p.y - vp->WorkPos.y) / vp->WorkSize.y;
-  out[2] = s.x / vp->WorkSize.x;
-  out[3] = s.y / vp->WorkSize.y;
+  if (rx) *rx = (pos.x - vp->WorkPos.x) / vp->WorkSize.x;
+  if (ry) *ry = (pos.y - vp->WorkPos.y) / vp->WorkSize.y;
+  if (rw) *rw = size.x / vp->WorkSize.x;
+  if (rh) *rh = size.y / vp->WorkSize.y;
+}
+
+/* ------------------------- messages / unread ------------------------ */
+static int ntl_unread_count(void) {
+  int n = 0;
+  for (int i = 0; i < S.history_count; ++i) {
+    int idx = (S.history_start + i) % NTL_CHAT_HISTORY_MAX;
+    if (!S.history[idx].own && S.history[idx].seq > S.last_seen_seq) n++;
+  }
+  return n;
+}
+
+static void ntl_mark_read(void) {
+  S.last_seen_seq = S.msg_seq;
+  S.div_active = false;
+  S.div_scroll = false;
+  S.viewing = false;
+}
+
+/* Send a ready-made text (quick message, SOS) through the normal chat queue
+ * without disturbing whatever is half-typed in the input box. */
+static void ntl_send_text(const user_settings *us, const char *text) {
+  char keep[sizeof S.input];
+  memcpy(keep, S.input, sizeof keep);
+  snprintf(S.input, sizeof S.input, "%s", text);
+  ntl_queue_message(us);
+  memcpy(S.input, keep, sizeof S.input);
+  S.scroll_chat_bottom = true;
+}
+
+static void ntl_sos_press(const user_settings *us) {
+  if (global_chat_sos_toggle()) {
+    /* The NTL feed carries sos=true from the next poll; the chat line makes
+       sure teammates see it even if their client ignores the flag. */
+    if (us->ntl_sos_send_help) ntl_send_text(us, "Help me!");
+    S.next_poll = 0.0;
+  } else {
+    S.next_poll = 0.0;
+  }
+}
+
+/* Who needs help right now (feed flag, JSR relay, or an "SOS" chat line). */
+static bool ntl_sos_banner_name(tenv *env, char *out, size_t cap) {
+  user_settings *us = &env->usr->usrs;
+  for (int i = 0; i < S.count; ++i) {
+    if (!S.members[i].sos) continue;
+    const char *nm = ntl_clean_name(S.members[i].nick);
+    if (us->nickname[0] && !strcmp(nm, us->nickname)) continue;
+    snprintf(out, cap, "%s", nm);
+    return true;
+  }
+  global_chat_teammate tm[16];
+  int n = global_chat_get_teammates(env, tm, 16);
+  for (int i = 0; i < n; ++i) {
+    if (!tm[i].sos) continue;
+    if (us->nickname[0] && !strcmp(tm[i].nickname, us->nickname)) continue;
+    snprintf(out, cap, "%s", tm[i].nickname);
+    return true;
+  }
+  if (mg_millis() / 1000.0 < S.sos_msg_until) {
+    snprintf(out, cap, "%s", S.sos_msg_name);
+    return true;
+  }
+  return false;
+}
+
+static bool ntl_msg_is_sos(const char *t) {
+  /* "SOS ..." or the NTL extension's own "Help me!" */
+  return (!strncasecmp(t, "sos", 3) && !isalnum((unsigned char)t[3])) ||
+         (!strncasecmp(t, "help me", 7) && !isalnum((unsigned char)t[7]));
 }
 
 /* ---------------------------- chat box ------------------------------ */
 static void ntl_draw_chat_box(tenv *env, ImGuiViewport *vp, float u) {
   user_settings *us = &env->usr->usrs;
-  bool adj_pos = S.adjust == NTL_CHAT_ADJUST_POSITION;
-  bool adj_size = S.adjust == NTL_CHAT_ADJUST_SIZE;
-  bool adjusting = adj_pos || adj_size;
+  bool adjusting = S.adjust != NTL_CHAT_ADJUST_NONE;
   bool collapsed = us->ntl_chat_minimized && !adjusting;
   int level = ntl_status_level(us);
+  float op = ntl_clampf(us->ntl_chat_opacity, 0.0f, 1.0f);
+  float ca = 0.45f + 0.55f * op; /* control alpha */
+  float bub = 0.30f + 0.70f * op; /* bubble alpha */
+  float usr_scale = ntl_clampf(us->ntl_chat_text_scale, 0.5f, 2.0f);
+  ImFont *font = ntl_pick_font(env, us->ntl_chat_font, false);
+  ImFont *bold = ntl_pick_font(env, us->ntl_chat_font, true);
 
   ImVec2 pos, size;
   ntl_win_rect(vp, us->ntl_chat_rel_x, us->ntl_chat_rel_y, us->ntl_chat_rel_w,
-               us->ntl_chat_rel_h, 260.0f * u, 200.0f * u, &pos, &size);
+               us->ntl_chat_rel_h, 240.0f * u, 190.0f * u, &pos, &size);
+
+  /* The text size follows the box: scale by how much bigger/smaller the box is
+     than the default one (geometric mean of width and height). */
+  float ref_w = 0.36f * vp->WorkSize.x, ref_h = 0.44f * vp->WorkSize.y;
+  float box_scale = collapsed ? 1.0f
+                              : ntl_clampf(sqrtf((size.x / ref_w) * (size.y / ref_h)),
+                                           0.55f, 2.2f);
+  float fs = ntl_px(ntl_clampf(15.0f * u * box_scale * usr_scale, 9.0f, 64.0f));
+
+  long unread = ntl_unread_count();
+  char sos_who[64] = "";
+  bool sos_alert = ntl_sos_banner_name(env, sos_who, sizeof sos_who);
+  bool my_sos = global_chat_is_sos_active();
+
   if (collapsed) {
-    size = (ImVec2){172.0f * u, 42.0f * u};
+    ImVec2 tsz = ntl_measure(bold, fs * 0.95f, "TEAM CHAT", 0.0f);
+    size = (ImVec2){tsz.x + fs * (unread > 0 || sos_alert ? 6.2f : 3.2f),
+                    fs * 2.5f};
     pos.x = ntl_clampf(pos.x, vp->WorkPos.x,
                        vp->WorkPos.x + vp->WorkSize.x - size.x);
     pos.y = ntl_clampf(pos.y, vp->WorkPos.y,
                        vp->WorkPos.y + vp->WorkSize.y - size.y);
   }
 
-  igSetNextWindowPos(pos, adj_pos ? ImGuiCond_Appearing : ImGuiCond_Always,
-                     (ImVec2){0, 0});
-  igSetNextWindowSize(size, adj_size ? ImGuiCond_Appearing : ImGuiCond_Always);
-  if (adj_size)
-    igSetNextWindowSizeConstraints(
-        (ImVec2){fminf(260.0f * u, vp->WorkSize.x - 12.0f),
-                 fminf(200.0f * u, vp->WorkSize.y - 12.0f)},
-        (ImVec2){vp->WorkSize.x - 12.0f, vp->WorkSize.y - 12.0f}, NULL, NULL);
+  igSetNextWindowPos(pos, ImGuiCond_Always, (ImVec2){0, 0});
+  igSetNextWindowSize(size, ImGuiCond_Always);
 
   ImGuiWindowFlags wf = ImGuiWindowFlags_NoTitleBar |
                         ImGuiWindowFlags_NoCollapse |
                         ImGuiWindowFlags_NoSavedSettings |
                         ImGuiWindowFlags_NoScrollbar |
                         ImGuiWindowFlags_NoScrollWithMouse |
-                        ImGuiWindowFlags_NoBackground;
-  if (!adj_pos) wf |= ImGuiWindowFlags_NoMove;
-  if (!adj_size) wf |= ImGuiWindowFlags_NoResize;
+                        ImGuiWindowFlags_NoBackground |
+                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
 
   igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding, (ImVec2){0, 0});
   igPushStyleVar_Float(ImGuiStyleVar_WindowBorderSize, 0.0f);
   igPushStyleVar_Float(ImGuiStyleVar_WindowRounding, 0.0f);
-
-  ImGuiIO *io = igGetIO_Nil();
-  bool old_title_only = io->ConfigWindowsMoveFromTitleBarOnly;
-  if (adjusting) io->ConfigWindowsMoveFromTitleBarOnly = false;
+  igPushFont(font, fs);
 
   if (igBegin("##ntl_chat_box", NULL, wf)) {
     ImVec2 wp, ws;
@@ -1424,84 +1739,282 @@ static void ntl_draw_chat_box(tenv *env, ImGuiViewport *vp, float u) {
 #ifdef ANDROID
     android_ui_capture_rect(wp.x, wp.y, wp.x + ws.x, wp.y + ws.y);
 #endif
-    if (adjusting) ntl_track_rect(vp, S.adj_chat);
     ImDrawList *dl = igGetWindowDrawList();
     ImVec2 br = {wp.x + ws.x, wp.y + ws.y};
     float lh = igGetTextLineHeight();
+    float pulse = 0.5f + 0.5f * sinf((float)igGetTime() * 5.0f);
 
     if (collapsed) {
-      /* ---- collapsed pill ---- */
-      ImDrawList_AddRectFilled(dl, wp, br, IM_COL32(40, 26, 80, 238), 21.0f * u, 0);
-      ImDrawList_AddRect(dl, wp, br, IM_COL32(176, 148, 245, 140), 21.0f * u, 0,
-                         1.5f * u);
-      ImDrawList_AddCircleFilled(dl, (ImVec2){wp.x + 18.0f * u, wp.y + ws.y * 0.5f},
-                                 5.0f * u, ntl_status_u32(level), 14);
-      ImDrawList_AddText_Vec2(dl, (ImVec2){wp.x + 32.0f * u, wp.y + (ws.y - lh) * 0.5f},
-                              IM_COL32(244, 238, 255, 255), "TEAM CHAT", NULL);
-      long unread = S.total_msgs - S.seen_total;
-      if (unread > 0) {
+      /* ---------------- collapsed pill ---------------- */
+      if (S.viewing) ntl_mark_read();
+      bool hot = unread > 0 || sos_alert;
+      ImU32 bg = sos_alert ? ntl_a(120, 24, 34, 0.55f + 0.4f * pulse)
+                           : ntl_a(40, 26, 80, 0.55f + 0.4f * op);
+      ImU32 edge = hot ? ntl_a(255, 85, 100, 0.9f) : ntl_a(176, 148, 245, 0.55f);
+      ImDrawList_AddRectFilled(dl, wp, br, bg, ws.y * 0.5f, 0);
+      ImDrawList_AddRect(dl, wp, br, edge, ws.y * 0.5f, 0, fmaxf(1.0f, fs * 0.1f));
+      ImDrawList_AddCircleFilled(dl, (ImVec2){wp.x + fs * 1.1f, wp.y + ws.y * 0.5f},
+                                 fs * 0.28f, ntl_status_u32(level), 14);
+      ntl_text(dl, bold, fs * 0.95f,
+               (ImVec2){wp.x + fs * 1.8f, wp.y + (ws.y - lh) * 0.5f},
+               IM_COL32(244, 238, 255, 255), "TEAM CHAT", 0.0f, true);
+      if (hot) {
+        /* Notification: pulsing red dot (+ count) at the right end. */
+        ImVec2 c = {br.x - fs * 2.2f, wp.y + ws.y * 0.5f};
+        float r = fs * 0.46f;
+        ImDrawList_AddCircleFilled(dl, c, r + fs * 0.35f * pulse,
+                                   ntl_a(255, 60, 80, 0.28f * (1.0f - pulse)), 24);
+        ImDrawList_AddCircleFilled(dl, c, r, IM_COL32(240, 50, 70, 255), 20);
+        ImDrawList_AddCircle(dl, c, r, IM_COL32(255, 200, 205, 230), 20,
+                             fmaxf(1.0f, fs * 0.06f));
         char b[16];
-        snprintf(b, sizeof b, "%ld", unread > 99 ? 99L : unread);
-        float bw = 22.0f * u;
-        ImVec2 bp = {br.x - bw - 8.0f * u, wp.y + (ws.y - 20.0f * u) * 0.5f};
-        ImDrawList_AddRectFilled(dl, bp, (ImVec2){bp.x + bw, bp.y + 20.0f * u},
-                                 IM_COL32(235, 70, 110, 255), 10.0f * u, 0);
-        ImVec2 ts;
-        igCalcTextSize(&ts, b, NULL, false, -1.0f);
-        ImDrawList_AddText_Vec2(dl, (ImVec2){bp.x + (bw - ts.x) * 0.5f,
-                                             bp.y + (20.0f * u - ts.y) * 0.5f},
-                                IM_COL32(255, 255, 255, 255), b, NULL);
+        if (sos_alert) snprintf(b, sizeof b, "SOS");
+        else snprintf(b, sizeof b, "%ld", unread > 99 ? 99L : unread);
+        ntl_text(dl, bold, fs * 0.9f,
+                 (ImVec2){c.x + r + fs * 0.35f, wp.y + (ws.y - lh * 0.9f) * 0.5f},
+                 IM_COL32(255, 235, 238, 255), b, 0.0f, true);
       }
       igSetCursorScreenPos(wp);
-      if (igInvisibleButton("##ntl_open", ws, 0)) {
+      bool clicked = igInvisibleButton("##ntl_open", ws, 0);
+      float dx = 0, dy = 0;
+      bool rel = false;
+      if (ntl_drag(5, pos, size, &dx, &dy, &rel)) {
+        ImVec2 np = {ntl_clampf(S.drag_pos0.x + dx, vp->WorkPos.x,
+                                vp->WorkPos.x + vp->WorkSize.x - size.x),
+                     ntl_clampf(S.drag_pos0.y + dy, vp->WorkPos.y,
+                                vp->WorkPos.y + vp->WorkSize.y - size.y)};
+        ntl_store_rect(vp, np, size, &us->ntl_chat_rel_x, &us->ntl_chat_rel_y,
+                       NULL, NULL);
+      }
+      if (rel) save_user_settings(us);
+      if (clicked && !S.drag_moved && !rel) {
         us->ntl_chat_minimized = false;
-        S.scroll_chat_bottom = true;
+        S.box_view = 0;
         save_user_settings(us);
       }
     } else {
-      /* ---- expanded box ---- */
-      float hh = 40.0f * u;
-      ntl_frame(dl, wp, br, u, hh);
-      ImDrawList_AddCircleFilled(dl, (ImVec2){wp.x + 18.0f * u, wp.y + hh * 0.5f},
-                                 5.0f * u, ntl_status_u32(level), 14);
-      ImDrawList_AddText_Vec2(dl, (ImVec2){wp.x + 32.0f * u, wp.y + (hh - lh) * 0.5f},
-                              IM_COL32(255, 255, 255, 255), "TEAM CHAT", NULL);
+      /* ---------------- expanded box ---------------- */
+      float pad = 0.55f * fs;
+      float hh = 2.2f * fs;
+      float bh = 1.5f * fs;
+      float gap = 0.4f * fs;
+      ntl_frame(dl, wp, br, fs, hh, op, adjusting);
+      ImDrawList_AddCircleFilled(dl, (ImVec2){wp.x + fs * 1.0f, wp.y + hh * 0.5f},
+                                 fs * 0.28f, ntl_status_u32(level), 14);
 
-      float bh = 26.0f * u, by = wp.y + (hh - bh) * 0.5f, gap = 6.0f * u;
-      float min_w = 30.0f * u, pl_w = 74.0f * u;
-      float x = br.x - 10.0f * u - min_w;
-      if (ntl_pill(dl, "##ntl_min", "-", (ImVec2){x, by}, (ImVec2){min_w, bh},
-                   false, 9.0f * u) && !adjusting) {
-        us->ntl_chat_minimized = true;
-        save_user_settings(us);
-      }
-      x -= gap + pl_w;
+      /* header buttons, right to left */
+      float by = wp.y + (hh - bh) * 0.5f;
+      float x = br.x - pad - bh * 1.25f;
+      float left_limit; /* leftmost x used by buttons */
+      /* The drag handle is submitted first so the buttons sit on top of it. */
+      float pl_w;
       char pl_label[24];
       snprintf(pl_label, sizeof pl_label, "Team %d", S.count);
-      if (ntl_pill(dl, "##ntl_pl", pl_label, (ImVec2){x, by}, (ImVec2){pl_w, bh},
-                   S.players_open, 9.0f * u) && !adjusting)
-        S.players_open = !S.players_open;
+      ImVec2 pls = ntl_measure(bold, fs * 0.85f, pl_label, 0.0f);
+      pl_w = pls.x + fs * 1.2f;
+      left_limit = x - gap - bh * 1.25f - gap - pl_w;
+      igSetCursorScreenPos(wp);
+      igInvisibleButton("##ntl_hdr", (ImVec2){fmaxf(left_limit - wp.x - gap, 10.0f), hh}, 0);
+      {
+        float dx = 0, dy = 0;
+        bool rel = false;
+        if (ntl_drag(1, pos, size, &dx, &dy, &rel)) {
+          ImVec2 np = {ntl_clampf(S.drag_pos0.x + dx, vp->WorkPos.x,
+                                  vp->WorkPos.x + vp->WorkSize.x - size.x),
+                       ntl_clampf(S.drag_pos0.y + dy, vp->WorkPos.y,
+                                  vp->WorkPos.y + vp->WorkSize.y - size.y)};
+          ntl_store_rect(vp, np, size, &us->ntl_chat_rel_x, &us->ntl_chat_rel_y,
+                         NULL, NULL);
+        }
+        if (rel) save_user_settings(us);
+      }
+      /* title (only if it fits next to the buttons) */
+      {
+        ImVec2 tsz = ntl_measure(bold, fs * 0.95f, "TEAM CHAT", 0.0f);
+        if (wp.x + fs * 1.8f + tsz.x < left_limit - gap)
+          ntl_text(dl, bold, fs * 0.95f,
+                   (ImVec2){wp.x + fs * 1.8f, wp.y + (hh - tsz.y) * 0.5f},
+                   IM_COL32(255, 255, 255, 255), "TEAM CHAT", 0.0f, true);
+      }
 
-      if (adjusting) {
-        const char *msg = adj_pos ? "Drag this box where you want it"
-                                  : "Drag the bottom-right corner to resize";
-        ImVec2 ts;
-        igCalcTextSize(&ts, msg, NULL, false, ws.x - 24.0f * u);
-        ImDrawList_AddText_Vec2(
-            dl, (ImVec2){wp.x + (ws.x - ts.x) * 0.5f, wp.y + hh + (ws.y - hh - ts.y) * 0.5f},
-            IM_COL32(215, 200, 255, 255), msg, NULL);
-      } else {
-        float pad = 10.0f * u;
-        float in_h = 36.0f * u;
-        ImVec2 area_pos = {wp.x + pad, wp.y + hh + 8.0f * u};
-        ImVec2 area_size = {ws.x - pad * 2.0f,
-                            ws.y - hh - 8.0f * u - in_h - pad * 1.6f};
-        if (area_size.y < 40.0f * u) area_size.y = 40.0f * u;
+      ImU32 c_bg = ntl_a(48, 36, 82, 0.9f * ca);
+      ImU32 c_hot = ntl_a(100, 72, 170, 0.95f);
+      ImU32 c_fg = IM_COL32(244, 238, 255, 255);
+      float cr = 0.5f * fs;
+
+      /* minimize */
+      if (ntl_chip(dl, bold, fs * 0.85f, "##ntl_min", "", (ImVec2){x, by},
+                   (ImVec2){bh * 1.25f, bh}, c_bg, c_hot, c_fg, cr) &&
+          !adjusting) {
+        us->ntl_chat_minimized = true;
+        ntl_mark_read();
+        save_user_settings(us);
+      }
+      ImDrawList_AddLine(dl, (ImVec2){x + bh * 0.4f, by + bh * 0.5f},
+                         (ImVec2){x + bh * 0.85f, by + bh * 0.5f}, c_fg,
+                         fmaxf(1.5f, fs * 0.11f));
+      x -= gap + bh * 1.25f;
+      /* options (three slider lines) */
+      bool opt_on = S.box_view == 1;
+      if (ntl_chip(dl, bold, fs * 0.85f, "##ntl_opt", "", (ImVec2){x, by},
+                   (ImVec2){bh * 1.25f, bh},
+                   opt_on ? ntl_a(135, 78, 235, 0.95f) : c_bg, c_hot, c_fg, cr))
+        S.box_view = opt_on ? 0 : 1;
+      for (int i = 0; i < 3; ++i) {
+        float ly = by + bh * (0.28f + 0.22f * i);
+        ImDrawList_AddLine(dl, (ImVec2){x + bh * 0.28f, ly},
+                           (ImVec2){x + bh * 0.97f, ly}, c_fg, fmaxf(1.2f, fs * 0.08f));
+        float kx = x + bh * (0.45f + 0.28f * ((i * 2 + 1) % 3) * 0.5f);
+        ImDrawList_AddCircleFilled(dl, (ImVec2){kx, ly}, fs * 0.15f, c_fg, 10);
+      }
+      x -= gap + pl_w;
+      if (ntl_chip(dl, bold, fs * 0.85f, "##ntl_pl", pl_label, (ImVec2){x, by},
+                   (ImVec2){pl_w, bh},
+                   us->ntl_players_visible ? ntl_a(135, 78, 235, 0.95f) : c_bg,
+                   c_hot, c_fg, cr)) {
+        us->ntl_players_visible = !us->ntl_players_visible;
+        save_user_settings(us);
+      }
+
+      float y = wp.y + hh + 0.3f * fs;
+
+      /* ---- opacity slider ---- */
+      {
+        float rh = 1.7f * fs;
+        ImFont *sf = font;
+        float spx = fs * 0.8f;
+        ImVec2 ls = ntl_measure(sf, spx, "Opacity", 0.0f);
+        char pct[8];
+        snprintf(pct, sizeof pct, "%d%%", (int)(op * 100.0f + 0.5f));
+        ImVec2 ps = ntl_measure(sf, spx, "100%", 0.0f);
+        ntl_text(dl, sf, spx, (ImVec2){wp.x + pad, y + (rh - ls.y) * 0.5f},
+                 ntl_a(205, 195, 240, 0.95f), "Opacity", 0.0f, true);
+        float tx0 = wp.x + pad + ls.x + 0.7f * fs;
+        float tx1 = br.x - pad - ps.x - 0.7f * fs;
+        float tw = fmaxf(tx1 - tx0, 20.0f);
+        float ty = y + rh * 0.5f;
+        float th = fmaxf(3.0f, fs * 0.30f);
+        float t = ntl_clampf((op - 0.0f) / 1.0f, 0.0f, 1.0f);
+        igSetCursorScreenPos((ImVec2){tx0 - fs * 0.5f, y});
+        igInvisibleButton("##ntl_op", (ImVec2){tw + fs, rh}, 0);
+        if (igIsItemActive()) {
+          float nt = ntl_clampf((igGetIO_Nil()->MousePos.x - tx0) / tw, 0.0f, 1.0f);
+          us->ntl_chat_opacity = nt < 0.02f ? 0.02f : nt;
+          op = us->ntl_chat_opacity;
+          t = nt;
+        }
+        if (igIsItemDeactivated()) save_user_settings(us);
+        ImDrawList_AddRectFilled(dl, (ImVec2){tx0, ty - th * 0.5f},
+                                 (ImVec2){tx0 + tw, ty + th * 0.5f},
+                                 ntl_a(255, 255, 255, 0.22f), th * 0.5f, 0);
+        ImDrawList_AddRectFilled(dl, (ImVec2){tx0, ty - th * 0.5f},
+                                 (ImVec2){tx0 + tw * t, ty + th * 0.5f},
+                                 ntl_a(160, 120, 255, 0.95f), th * 0.5f, 0);
+        ImDrawList_AddCircleFilled(dl, (ImVec2){tx0 + tw * t, ty}, fs * 0.5f,
+                                   IM_COL32(240, 232, 255, 255), 18);
+        ImDrawList_AddCircle(dl, (ImVec2){tx0 + tw * t, ty}, fs * 0.5f,
+                             ntl_a(120, 80, 220, 1.0f), 18, fmaxf(1.0f, fs * 0.07f));
+        ntl_text(dl, sf, spx, (ImVec2){br.x - pad - ps.x, y + (rh - ps.y) * 0.5f},
+                 ntl_a(205, 195, 240, 0.95f), pct, 0.0f, true);
+        y += rh;
+      }
+
+      /* ---- SOS + quick messages ---- */
+      {
+        float ch = 1.65f * fs, cpx = fs * 0.85f;
+        ntl_flow fl = {wp.x + pad, br.x - pad, wp.x + pad, y, ch, 0.4f * fs};
+        /* SOS */
+        char sl[24];
+        if (my_sos) {
+          long long rem = global_chat_sos_remaining_ms() / 1000;
+          snprintf(sl, sizeof sl, "SOS %d:%02d", (int)(rem / 60), (int)(rem % 60));
+        } else {
+          snprintf(sl, sizeof sl, "SOS");
+        }
+        ImVec2 sz0 = ntl_measure(bold, cpx, sl, 0.0f);
+        float sw = fmaxf(sz0.x + 1.4f * fs, 3.4f * fs);
+        ImVec2 sp = ntl_flow_next(&fl, sw);
+        ImU32 sbg = my_sos ? ntl_a(225, 40, 52, 0.65f + 0.35f * pulse)
+                           : ntl_a(150, 30, 40, 0.9f * ca);
+        if (ntl_chip(dl, bold, cpx, "##ntl_sos", sl, sp, (ImVec2){sw, ch}, sbg,
+                     ntl_a(235, 60, 70, 0.98f), IM_COL32(255, 240, 240, 255),
+                     0.55f * fs) && !adjusting)
+          ntl_sos_press(us);
+        if (my_sos)
+          ImDrawList_AddRect(dl, sp, (ImVec2){sp.x + sw, sp.y + ch},
+                             ntl_a(255, 190, 190, 0.9f), 0.55f * fs, 0,
+                             fmaxf(1.0f, fs * 0.09f));
+        /* quick messages */
+        for (int i = 0; i < GLOBAL_CHAT_QM_SLOTS; ++i) {
+          char ql[16], qt[96];
+          global_chat_qm_get(i, ql, sizeof ql, qt, sizeof qt);
+          if (!ql[0] || !qt[0]) continue;
+          ImVec2 qs = ntl_measure(bold, cpx, ql, 0.0f);
+          float qw = fmaxf(qs.x + 1.4f * fs, 3.0f * fs);
+          ImVec2 qp = ntl_flow_next(&fl, qw);
+          if (qp.y + ch > y + 2.0f * ch + fl.gap + 1.0f) continue; /* max 2 rows */
+          char qid[24];
+          snprintf(qid, sizeof qid, "##ntl_qm%d", i);
+          if (ntl_chip(dl, bold, cpx, qid, ql, qp, (ImVec2){qw, ch},
+                       ntl_a(70, 52, 120, 0.9f * ca), ntl_a(125, 90, 210, 0.98f),
+                       IM_COL32(244, 238, 255, 255), 0.55f * fs) && !adjusting &&
+              ntl_creds_ok(us))
+            ntl_send_text(us, qt);
+        }
+        y = fl.y + ch + 0.35f * fs;
+      }
+
+      /* ---- SOS banner ---- */
+      if (sos_alert) {
+        float bhh = 1.75f * fs;
+        ImVec2 a = {wp.x + pad, y}, b = {br.x - pad, y + bhh};
+        ImDrawList_AddRectFilled(dl, a, b, ntl_a(190, 30, 44, 0.62f + 0.3f * pulse),
+                                 0.55f * fs, 0);
+        ImDrawList_AddRect(dl, a, b, ntl_a(255, 170, 175, 0.95f), 0.55f * fs, 0,
+                           fmaxf(1.0f, fs * 0.09f));
+        char bt[112];
+        snprintf(bt, sizeof bt, "SOS  -  %s needs help!", sos_who);
+        ntl_text_c(dl, bold, fs * 0.9f, a, b, IM_COL32(255, 244, 244, 255), bt, true);
+        igSetCursorScreenPos(a);
+        if (igInvisibleButton("##ntl_sos_banner", (ImVec2){b.x - a.x, bhh}, 0))
+          S.sos_msg_until = 0.0; /* dismiss the chat-based alert */
+        y += bhh + 0.35f * fs;
+      }
+
+      /* ---- main area ---- */
+      float grip = 1.3f * fs;
+      float in_h = 2.0f * fs;
+      bool chat_view = S.box_view == 0;
+      float area_bottom = br.y - grip - (chat_view ? in_h + 0.4f * fs : 0.0f);
+      ImVec2 area_pos = {wp.x + pad, y};
+      ImVec2 area_size = {ws.x - pad * 2.0f, area_bottom - y};
+      if (area_size.y < 30.0f) area_size.y = 30.0f;
+
+      bool jump_show = false;
+      if (chat_view) {
+        /* ================= messages ================= */
+        if (!S.viewing) {
+          S.viewing = true;
+          if (unread > 0) {
+            S.div_active = true;
+            S.div_scroll = true;
+            S.div_after = S.last_seen_seq;
+            S.open_grace = 3; /* the list is not laid out yet */
+          } else {
+            S.div_active = false;
+            S.scroll_chat_bottom = true;
+          }
+        }
+        float jump_h = 1.8f * fs;
+        bool reserve_jump = S.jump_show;
+        ImVec2 msg_size = area_size;
+        if (reserve_jump) msg_size.y -= jump_h + 0.3f * fs;
+        if (msg_size.y < 30.0f) msg_size.y = 30.0f;
 
         igSetCursorScreenPos(area_pos);
-        igPushStyleVar_Float(ImGuiStyleVar_ScrollbarSize, 4.0f * u);
-        igBeginChild_Str("##ntl_msgs", area_size, 0,
-                         ImGuiWindowFlags_NoBackground);
+        igPushStyleVar_Float(ImGuiStyleVar_ScrollbarSize, 0.3f * fs);
+        igPushStyleColor_Vec4(ImGuiCol_ScrollbarBg, (ImVec4){0, 0, 0, 0});
+        igBeginChild_Str("##ntl_msgs", msg_size, 0, ImGuiWindowFlags_NoBackground);
         ImDrawList *cdl = igGetWindowDrawList();
         ImVec2 avail;
         igGetContentRegionAvail(&avail);
@@ -1513,90 +2026,348 @@ static void ntl_draw_chat_box(tenv *env, ImGuiViewport *vp, float u) {
               ? "Add your Team ID and Auth key in TEAM CHAT settings."
               : level == 0 ? "No messages yet. Say hi to your team!"
                            : "Connecting to your team...";
-          ImVec2 ts;
-          igCalcTextSize(&ts, hint, NULL, false, cw - 8.0f * u);
           ImVec2 cp;
           igGetCursorScreenPos(&cp);
-          igSetCursorScreenPos((ImVec2){cp.x + 4.0f * u, cp.y + 10.0f * u});
-          igPushTextWrapPos(igGetCursorPosX() + cw - 8.0f * u);
-          igTextDisabled("%s", hint);
-          igPopTextWrapPos();
+          ntl_text(cdl, font, fs * 0.9f, (ImVec2){cp.x + 0.3f * fs, cp.y + 0.6f * fs},
+                   ntl_a(205, 195, 240, 0.85f), hint, cw - 0.6f * fs, true);
+          igDummy((ImVec2){cw, 3.0f * fs});
         }
 
-        float bpad = 8.0f * u, gap_y = 6.0f * u;
-        float max_bub = cw * 0.88f;
+        float bpad = 0.55f * fs, gap_y = 0.4f * fs;
+        float max_bub = cw * 0.9f;
         float wrap_w = max_bub - bpad * 2.0f;
+        bool divider_scrolled = false;
+        bool divider_drawn = false;
         for (int i = 0; i < S.history_count; ++i) {
           int idx = (S.history_start + i) % NTL_CHAT_HISTORY_MAX;
           const char *nm = S.history[idx].nick;
           const char *tx = S.history[idx].text;
-          bool own = us->nickname[0] && !strcmp(nm, us->nickname);
-          ImVec2 nsz = {0, 0}, tsz;
-          if (!own) igCalcTextSize(&nsz, nm, NULL, false, -1.0f);
-          igCalcTextSize(&tsz, tx, NULL, false, wrap_w);
+          bool own = S.history[idx].own || (us->nickname[0] && !strcmp(nm, us->nickname));
+          bool is_sos = !own && ntl_msg_is_sos(tx);
+
+          if (S.div_active && !divider_drawn && S.history[idx].seq > S.div_after &&
+              !own) {
+            divider_drawn = true;
+            ImVec2 dp;
+            igGetCursorScreenPos(&dp);
+            const char *dtxt = "NEW MESSAGES";
+            ImVec2 dts = ntl_measure(bold, fs * 0.8f, dtxt, 0.0f);
+            float dh = dts.y + 0.5f * fs;
+            float mid = dp.y + dh * 0.5f;
+            float cx = dp.x + cw * 0.5f;
+            float g = 0.6f * fs;
+            ImU32 lc = ntl_a(245, 100, 110, 0.75f);
+            ImDrawList_AddLine(cdl, (ImVec2){dp.x + 2.0f, mid},
+                               (ImVec2){cx - dts.x * 0.5f - g, mid}, lc,
+                               fmaxf(1.0f, fs * 0.07f));
+            ImDrawList_AddLine(cdl, (ImVec2){cx + dts.x * 0.5f + g, mid},
+                               (ImVec2){dp.x + cw - 2.0f, mid}, lc,
+                               fmaxf(1.0f, fs * 0.07f));
+            ntl_text(cdl, bold, fs * 0.8f,
+                     (ImVec2){cx - dts.x * 0.5f, dp.y + (dh - dts.y) * 0.5f},
+                     ntl_a(250, 120, 128, 1.0f), dtxt, 0.0f, true);
+            igDummy((ImVec2){cw, dh + 0.2f * fs});
+            if (S.div_scroll) {
+              igSetScrollHereY(0.08f);
+              S.div_scroll = false;
+              divider_scrolled = true;
+            }
+          }
+
+          ImVec2 nsz = {0, 0};
+          if (!own) nsz = ntl_measure(bold, fs * 0.88f, nm, 0.0f);
+          ImVec2 tsz = ntl_measure(font, fs, tx, wrap_w);
           float bw = fmaxf(nsz.x, tsz.x) + bpad * 2.0f;
-          float bhh = tsz.y + (own ? 0.0f : nsz.y + 2.0f * u) + bpad * 1.5f;
+          float bhh = tsz.y + (own ? 0.0f : nsz.y + 0.1f * fs) + bpad * 1.4f;
           ImVec2 row;
           igGetCursorScreenPos(&row);
           float bx = own ? row.x + cw - bw : row.x;
-          ImDrawList_AddRectFilled(
-              cdl, (ImVec2){bx, row.y}, (ImVec2){bx + bw, row.y + bhh},
-              own ? IM_COL32(118, 70, 215, 235) : IM_COL32(44, 34, 78, 235),
-              11.0f * u, 0);
-          float ty = row.y + bpad * 0.75f;
+          ImU32 bcol = is_sos  ? ntl_a(170, 36, 48, bub)
+                     : own     ? ntl_a(118, 70, 215, bub)
+                               : ntl_a(44, 34, 78, bub);
+          ImDrawList_AddRectFilled(cdl, (ImVec2){bx, row.y},
+                                   (ImVec2){bx + bw, row.y + bhh}, bcol,
+                                   0.7f * fs, 0);
+          float ty = row.y + bpad * 0.7f;
           if (!own) {
-            ImDrawList_AddText_Vec2(cdl, (ImVec2){bx + bpad, ty}, ntl_name_u32(nm),
-                                    nm, NULL);
-            ty += nsz.y + 2.0f * u;
+            ntl_text(cdl, bold, fs * 0.88f, (ImVec2){bx + bpad, ty},
+                     ntl_name_u32(nm), nm, 0.0f, true);
+            ty += nsz.y + 0.1f * fs;
           }
-          igSetCursorScreenPos((ImVec2){bx + bpad, ty});
-          igPushTextWrapPos(igGetCursorPosX() + wrap_w);
-          igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){0.96f, 0.94f, 1.0f, 1.0f});
-          igTextUnformatted(tx, NULL);
-          igPopStyleColor(1);
-          igPopTextWrapPos();
-          igSetCursorScreenPos(row);
+          ntl_text(cdl, font, fs, (ImVec2){bx + bpad, ty},
+                   IM_COL32(245, 241, 255, 255), tx, wrap_w, true);
           igDummy((ImVec2){cw, bhh + gap_y});
         }
 
-        if (S.scroll_chat_bottom || at_bottom) {
+        if (!divider_drawn) S.div_scroll = false;
+        if (!divider_scrolled && (S.scroll_chat_bottom || at_bottom)) {
           igSetScrollHereY(1.0f);
           S.scroll_chat_bottom = false;
+          at_bottom = true;
         }
         if (igIsWindowHovered(0) && !igIsAnyItemActive() &&
             igIsMouseDragging(0, 6.0f))
           igSetScrollY_Float(igGetScrollY() - igGetIO_Nil()->MouseDelta.y);
         igEndChild();
+        igPopStyleColor(1);
         igPopStyleVar(1);
-        S.seen_total = S.total_msgs;
+
+        /* Read tracking (Discord style): everything counts as seen once the
+           player is at the bottom; if new messages arrive while scrolled up,
+           the NEW MESSAGES line is drawn at the first unseen one. */
+        if (S.open_grace > 0) {
+          S.open_grace--;
+        } else if (at_bottom) {
+          S.last_seen_seq = S.msg_seq;
+        } else if (S.msg_seq > S.last_seen_seq && !S.div_active) {
+          bool others_new = false;
+          for (int i = 0; i < S.history_count; ++i) {
+            int idx = (S.history_start + i) % NTL_CHAT_HISTORY_MAX;
+            if (!S.history[idx].own && S.history[idx].seq > S.last_seen_seq)
+              others_new = true;
+          }
+          if (others_new) {
+            S.div_active = true;
+            S.div_after = S.last_seen_seq;
+          }
+        }
+        long still_unread = ntl_unread_count();
+        jump_show = !at_bottom && still_unread > 0;
+        if (jump_show) {
+          char jt[40];
+          snprintf(jt, sizeof jt, "v  %ld new message%s", still_unread,
+                   still_unread == 1 ? "" : "s");
+          ImVec2 js = ntl_measure(bold, fs * 0.88f, jt, 0.0f);
+          float jw = js.x + 2.0f * fs;
+          ImVec2 jp = {wp.x + (ws.x - jw) * 0.5f,
+                       area_pos.y + msg_size.y + 0.3f * fs};
+          if (ntl_chip(dl, bold, fs * 0.88f, "##ntl_jump", jt, jp,
+                       (ImVec2){jw, jump_h}, ntl_a(205, 55, 75, 0.95f),
+                       ntl_a(235, 80, 100, 1.0f), IM_COL32(255, 240, 242, 255),
+                       0.9f * fs))
+            S.scroll_chat_bottom = true;
+        }
 
         /* ---- input row ---- */
-        float iy = wp.y + ws.y - in_h - pad;
-        float send_w = 64.0f * u;
+        float iy = br.y - grip - in_h;
+        float send_w = 4.4f * fs;
         igSetCursorScreenPos((ImVec2){wp.x + pad, iy});
-        igPushStyleVar_Float(ImGuiStyleVar_FrameRounding, 12.0f * u);
+        igPushStyleVar_Float(ImGuiStyleVar_FrameRounding, 0.7f * fs);
         igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,
-                            (ImVec2){10.0f * u, (in_h - lh) * 0.5f});
-        igPushStyleColor_Vec4(ImGuiCol_FrameBg, (ImVec4){1, 1, 1, 0.10f});
-        igSetNextItemWidth(ws.x - pad * 2.0f - send_w - 6.0f * u);
+                            (ImVec2){0.7f * fs, (in_h - lh) * 0.5f});
+        igPushStyleColor_Vec4(ImGuiCol_FrameBg, (ImVec4){1, 1, 1, 0.07f + 0.10f * ca});
+        igSetNextItemWidth(ws.x - pad * 2.0f - send_w - 0.4f * fs);
         bool submitted = igInputTextWithHint(
             "##ntl_chat_in", "Message your team...", S.input, sizeof S.input,
             ImGuiInputTextFlags_EnterReturnsTrue, NULL, NULL);
         igPopStyleColor(1);
         igPopStyleVar(2);
-        bool sent = ntl_pill(dl, "##ntl_send", "Send",
-                             (ImVec2){wp.x + ws.x - pad - send_w, iy},
-                             (ImVec2){send_w, in_h}, S.input[0] != 0, 12.0f * u);
+        bool sent = ntl_chip(dl, bold, fs * 0.9f, "##ntl_send", "Send",
+                             (ImVec2){br.x - pad - send_w, iy},
+                             (ImVec2){send_w, in_h},
+                             S.input[0] ? ntl_a(135, 78, 235, 0.98f)
+                                        : ntl_a(48, 36, 82, 0.9f * ca),
+                             ntl_a(160, 110, 250, 1.0f), IM_COL32(244, 238, 255, 255),
+                             0.7f * fs);
         if ((submitted || sent) && ntl_creds_ok(us)) {
           ntl_queue_message(us);
           S.scroll_chat_bottom = true;
         }
         if (submitted) igSetKeyboardFocusHere(-1);
+      } else {
+        /* ================= options ================= */
+        if (S.viewing) ntl_mark_read();
+        igSetCursorScreenPos(area_pos);
+        igPushStyleVar_Float(ImGuiStyleVar_ScrollbarSize, 0.3f * fs);
+        igPushStyleColor_Vec4(ImGuiCol_ScrollbarBg, (ImVec4){0, 0, 0, 0});
+        igBeginChild_Str("##ntl_opts", area_size, 0, ImGuiWindowFlags_NoBackground);
+        ImDrawList *cdl = igGetWindowDrawList();
+        ImVec2 start;
+        igGetCursorScreenPos(&start);
+        ImVec2 av;
+        igGetContentRegionAvail(&av);
+        float cw = av.x;
+        float oy = start.y;
+        float ch = 1.7f * fs, cpx = fs * 0.88f, og = 0.4f * fs;
+        ImU32 off_bg = ntl_a(48, 36, 82, 0.9f * ca);
+        ImU32 on_bg = ntl_a(135, 78, 235, 0.98f);
+        ImU32 hot = ntl_a(110, 80, 190, 0.98f);
+        ImU32 fg = IM_COL32(244, 238, 255, 255);
+        ImU32 lab = ntl_a(190, 178, 230, 0.95f);
+
+        ntl_text(cdl, bold, fs * 0.78f, (ImVec2){start.x, oy}, lab, "FONT", 0.0f, true);
+        oy += fs * 1.3f;
+        ntl_flow fl = {start.x, start.x + cw, start.x, oy, ch, og};
+        for (int i = 0; i < NTL_FONT_COUNT; ++i) {
+          ImFont *pf = ntl_pick_font(env, i, i == us->ntl_chat_font);
+          ImVec2 ts = ntl_measure(pf, cpx, ntl_font_defs[i].label, 0.0f);
+          float w = ts.x + 1.5f * fs;
+          ImVec2 p = ntl_flow_next(&fl, w);
+          char id[24];
+          snprintf(id, sizeof id, "##ntl_font%d", i);
+          if (ntl_chip(cdl, pf, cpx, id, ntl_font_defs[i].label, p, (ImVec2){w, ch},
+                       i == us->ntl_chat_font ? on_bg : off_bg, hot, fg, 0.55f * fs)) {
+            us->ntl_chat_font = i;
+            save_user_settings(us);
+          }
+        }
+        oy = fl.y + ch + 0.7f * fs;
+
+        ntl_text(cdl, bold, fs * 0.78f, (ImVec2){start.x, oy}, lab, "TEXT SIZE",
+                 0.0f, true);
+        oy += fs * 1.3f;
+        igSetCursorScreenPos((ImVec2){start.x, oy});
+        igPushStyleVar_Float(ImGuiStyleVar_FrameRounding, 0.6f * fs);
+        igPushStyleVar_Float(ImGuiStyleVar_GrabRounding, 0.6f * fs);
+        igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, (ImVec2){0.5f * fs, 0.3f * fs});
+        igPushStyleColor_Vec4(ImGuiCol_FrameBg, (ImVec4){1, 1, 1, 0.12f});
+        igSetNextItemWidth(cw);
+        igSliderFloat("##ntl_tscale", &us->ntl_chat_text_scale, 0.6f, 1.8f,
+                      "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+        if (igIsItemDeactivatedAfterEdit()) save_user_settings(us);
+        igPopStyleColor(1);
+        igPopStyleVar(3);
+        oy += igGetFrameHeight() + 0.2f * fs + 0.7f * fs;
+        ntl_text(cdl, font, fs * 0.8f, (ImVec2){start.x, oy - 0.55f * fs}, lab,
+                 "(also follows the box size)", 0.0f, false);
+        oy += 0.4f * fs;
+
+        ntl_text(cdl, bold, fs * 0.78f, (ImVec2){start.x, oy}, lab, "PLAYERS BOX",
+                 0.0f, true);
+        oy += fs * 1.3f;
+        fl = (ntl_flow){start.x, start.x + cw, start.x, oy, ch, og};
+        {
+          const char *l1 = us->ntl_players_visible ? "Players: ON" : "Players: OFF";
+          ImVec2 p = ntl_flow_next(&fl, ntl_measure(bold, cpx, l1, 0.0f).x + 1.6f * fs);
+          if (ntl_chip(cdl, bold, cpx, "##ntl_o_pv", l1, p,
+                       (ImVec2){ntl_measure(bold, cpx, l1, 0.0f).x + 1.6f * fs, ch},
+                       us->ntl_players_visible ? on_bg : off_bg, hot, fg, 0.55f * fs)) {
+            us->ntl_players_visible = !us->ntl_players_visible;
+            save_user_settings(us);
+          }
+          const char *l2 = us->ntl_players_stats ? "Stats: FPS / MS / score"
+                                                 : "Stats: OFF (names)";
+          float w2 = ntl_measure(bold, cpx, l2, 0.0f).x + 1.6f * fs;
+          p = ntl_flow_next(&fl, w2);
+          if (ntl_chip(cdl, bold, cpx, "##ntl_o_ps", l2, p, (ImVec2){w2, ch},
+                       us->ntl_players_stats ? on_bg : off_bg, hot, fg, 0.55f * fs)) {
+            us->ntl_players_stats = !us->ntl_players_stats;
+            save_user_settings(us);
+          }
+          const char *l3 = "Move / resize players";
+          float w3 = ntl_measure(bold, cpx, l3, 0.0f).x + 1.6f * fs;
+          p = ntl_flow_next(&fl, w3);
+          if (ntl_chip(cdl, bold, cpx, "##ntl_o_pe", l3, p, (ImVec2){w3, ch}, off_bg,
+                       hot, fg, 0.55f * fs)) {
+            S.players_edit = true;
+            us->ntl_players_visible = true;
+            S.box_view = 0;
+          }
+          const char *l4 = "Reset layout";
+          float w4 = ntl_measure(bold, cpx, l4, 0.0f).x + 1.6f * fs;
+          p = ntl_flow_next(&fl, w4);
+          if (ntl_chip(cdl, bold, cpx, "##ntl_o_rs", l4, p, (ImVec2){w4, ch},
+                       ntl_a(150, 30, 40, 0.9f * ca), ntl_a(220, 60, 70, 0.98f), fg,
+                       0.55f * fs)) {
+            us->ntl_chat_rel_x = 0.012f; us->ntl_chat_rel_y = 0.020f;
+            us->ntl_chat_rel_w = 0.36f;  us->ntl_chat_rel_h = 0.44f;
+            us->ntl_players_pos_custom = false;
+            us->ntl_players_size_custom = false;
+            us->ntl_chat_text_scale = 1.0f;
+            us->ntl_players_text_scale = 1.0f;
+            save_user_settings(us);
+          }
+        }
+        oy = fl.y + ch + 0.6f * fs;
+        ntl_text(cdl, font, fs * 0.8f, (ImVec2){start.x, oy}, lab,
+                 "Stats shows score, rank and ping for teammates;", cw, false);
+        oy += fs * 1.2f;
+        ntl_text(cdl, font, fs * 0.8f, (ImVec2){start.x, oy}, lab,
+                 "FPS is shown for you.", cw, false);
+        oy += fs * 1.6f;
+
+        ntl_text(cdl, bold, fs * 0.78f, (ImVec2){start.x, oy}, lab, "SOUNDS", 0.0f, true);
+        oy += fs * 1.3f;
+        fl = (ntl_flow){start.x, start.x + cw, start.x, oy, ch, og};
+        {
+          struct { const char *name; bool *flag; int snd; } snd[4] = {
+              {"SOS beep", &us->ntl_beep_sos, 0},
+              {"New player beep", &us->ntl_beep_new_player, 1},
+              {"Chat beep", &us->ntl_beep_chat, 2},
+              {"SOS posts \"Help me!\"", &us->ntl_sos_send_help, -1}};
+          for (int i = 0; i < 4; ++i) {
+            char lb[48];
+            snprintf(lb, sizeof lb, "%s: %s", snd[i].name, *snd[i].flag ? "ON" : "OFF");
+            float w = ntl_measure(bold, cpx, lb, 0.0f).x + 1.6f * fs;
+            ImVec2 p = ntl_flow_next(&fl, w);
+            char id[24];
+            snprintf(id, sizeof id, "##ntl_o_snd%d", i);
+            if (ntl_chip(cdl, bold, cpx, id, lb, p, (ImVec2){w, ch},
+                         *snd[i].flag ? on_bg : off_bg, hot, fg, 0.55f * fs)) {
+              *snd[i].flag = !*snd[i].flag;
+              if (*snd[i].flag && snd[i].snd >= 0) ntl_play_sound(snd[i].snd);
+              save_user_settings(us);
+            }
+          }
+        }
+        oy = fl.y + ch + 0.7f * fs;
+
+        float bw = fminf(cw, 9.0f * fs);
+        if (ntl_chip(cdl, bold, cpx, "##ntl_o_back", "Back to chat",
+                     (ImVec2){start.x, oy}, (ImVec2){bw, ch * 1.1f}, on_bg,
+                     ntl_a(160, 110, 250, 1.0f), fg, 0.6f * fs)) {
+          S.box_view = 0;
+          S.scroll_chat_bottom = true;
+        }
+        oy += ch * 1.1f + 0.5f * fs;
+
+        igSetCursorScreenPos(start);
+        igDummy((ImVec2){cw, oy - start.y});
+        if (igIsWindowHovered(0) && !igIsAnyItemActive() &&
+            igIsMouseDragging(0, 6.0f))
+          igSetScrollY_Float(igGetScrollY() - igGetIO_Nil()->MouseDelta.y);
+        igEndChild();
+        igPopStyleColor(1);
+        igPopStyleVar(1);
+      }
+      S.jump_show = jump_show;
+
+      /* ---- bottom strip: status + resize grip ---- */
+      {
+        char st[48];
+        snprintf(st, sizeof st, level == 0 ? "%d online" : level == 1
+                 ? "connecting..." : "no team login", S.count);
+        ntl_text(dl, font, fs * 0.72f,
+                 (ImVec2){wp.x + pad + 0.2f * fs, br.y - grip + (grip - fs * 0.72f) * 0.4f},
+                 ntl_a(190, 178, 230, 0.75f), st, 0.0f, true);
+        ImVec2 gp = {br.x - grip, br.y - grip};
+        igSetCursorScreenPos(gp);
+        igInvisibleButton("##ntl_grip", (ImVec2){grip, grip}, 0);
+        bool hotg = igIsItemHovered(0) || igIsItemActive();
+        float dx = 0, dy = 0;
+        bool rel = false;
+        if (ntl_drag(2, pos, size, &dx, &dy, &rel)) {
+          ImVec2 ns = {
+              ntl_clampf(S.drag_size0.x + dx, fminf(240.0f * u, vp->WorkSize.x - 12.0f),
+                         vp->WorkPos.x + vp->WorkSize.x - pos.x),
+              ntl_clampf(S.drag_size0.y + dy, fminf(190.0f * u, vp->WorkSize.y - 12.0f),
+                         vp->WorkPos.y + vp->WorkSize.y - pos.y)};
+          ntl_store_rect(vp, pos, ns, NULL, NULL, &us->ntl_chat_rel_w,
+                         &us->ntl_chat_rel_h);
+        }
+        if (rel) save_user_settings(us);
+        ImU32 gc = hotg ? IM_COL32(255, 255, 255, 235) : ntl_a(205, 195, 245, 0.7f);
+        for (int i = 0; i < 3; ++i) {
+          float o = grip * (0.30f + 0.22f * i);
+          ImDrawList_AddLine(dl, (ImVec2){br.x - o - 2.0f, br.y - 4.0f},
+                             (ImVec2){br.x - 4.0f, br.y - o - 2.0f}, gc,
+                             fmaxf(1.2f, fs * 0.08f));
+        }
       }
     }
   }
   igEnd();
-  io->ConfigWindowsMoveFromTitleBarOnly = old_title_only;
+  igPopFont();
   igPopStyleVar(3);
 }
 
@@ -1606,164 +2377,369 @@ static int ntl_member_cmp(const void *a, const void *b) {
   return y->score - x->score;
 }
 
+static void ntl_fmt_score(char *out, size_t cap, int score) {
+  if (score >= 100000) snprintf(out, cap, "%dk", score / 1000);
+  else if (score >= 10000) snprintf(out, cap, "%.1fk", (double)score / 1000.0);
+  else snprintf(out, cap, "%d", score);
+}
+
+static ImU32 ntl_ping_u32(int ping) {
+  return ping < 80    ? IM_COL32(90, 245, 120, 255)
+       : ping < 150   ? IM_COL32(255, 245, 90, 255)
+       : ping < 300   ? IM_COL32(255, 170, 60, 255)
+                      : IM_COL32(255, 105, 105, 255);
+}
+
+typedef struct {
+  char t[16];
+  ImU32 col;
+} ntl_tok;
+
+/* One row's stat tokens (score, rank, ms, fps), left to right. */
+static int ntl_row_tokens(tenv *env, const ntl_member *m, bool me, bool in_game,
+                          ntl_tok *tk, const global_chat_teammate *jsr, int jn) {
+  game_data *g = &env->usr->gdata;
+  int n = 0;
+  if (!in_game) {
+    snprintf(tk[n].t, sizeof tk[n].t, "menu");
+    tk[n++].col = IM_COL32(170, 160, 200, 255);
+    return n;
+  }
+  char sc[16];
+  ntl_fmt_score(sc, sizeof sc, m->score);
+  snprintf(tk[n].t, sizeof tk[n].t, "%s", sc);
+  tk[n++].col = IM_COL32(215, 205, 245, 255);
+  if (m->rank > 0) {
+    snprintf(tk[n].t, sizeof tk[n].t, "#%d", m->rank);
+    tk[n++].col = IM_COL32(180, 170, 215, 255);
+  }
+  int ping = -1, fps = -1;
+  if (me) {
+    if (g->conn == CONNECTED && g->curr_screen == PLAYING) {
+      ping = g->data.ping;
+      fps = g->data.fps;
+    }
+  } else {
+    ping = m->ping;
+    fps = m->fps;
+    if (ping < 0) {
+      const char *nm = ntl_clean_name(m->nick);
+      for (int i = 0; i < jn; ++i)
+        if (!strcmp(jsr[i].nickname, nm) && jsr[i].ping >= 0) ping = jsr[i].ping;
+    }
+  }
+  if (ping >= 0) {
+    snprintf(tk[n].t, sizeof tk[n].t, "%dms", ping);
+    tk[n++].col = ntl_ping_u32(ping);
+  } else {
+    snprintf(tk[n].t, sizeof tk[n].t, "--ms");
+    tk[n++].col = IM_COL32(150, 142, 175, 255);
+  }
+  if (fps >= 0 && (me || fps > 0)) {
+    snprintf(tk[n].t, sizeof tk[n].t, "%dfps", fps);
+    tk[n++].col = fps >= 50 ? IM_COL32(90, 245, 120, 255)
+                : fps >= 30 ? IM_COL32(255, 245, 90, 255)
+                            : IM_COL32(255, 105, 105, 255);
+  }
+  return n;
+}
+
+static bool ntl_player_in_game(const ntl_member *m) {
+  return m->srv[0] && strcmp(m->srv, "_GAME_MENU_") != 0;
+}
+
+bool ntl_team_players_box_active(tenv *env) {
+  if (!S.ready || !env || !env->usr) return false;
+  user_settings *us = &env->usr->usrs;
+  return us->ntl_players_visible && ntl_creds_ok(us) && S.count > 0;
+}
+
 static void ntl_draw_players_box(tenv *env, ImGuiViewport *vp, float u) {
   user_settings *us = &env->usr->usrs;
-  bool adj_pos = S.adjust == NTL_CHAT_ADJUST_POSITION;
-  bool adj_size = S.adjust == NTL_CHAT_ADJUST_SIZE;
-  bool adjusting = adj_pos || adj_size;
+  game_data *g = &env->usr->gdata;
+  bool editing = S.adjust != NTL_CHAT_ADJUST_NONE || S.players_edit;
+  if (S.count == 0 && !editing) return;
 
-  ImVec2 pos, size;
-  ntl_win_rect(vp, us->ntl_players_rel_x, us->ntl_players_rel_y,
-               us->ntl_players_rel_w, us->ntl_players_rel_h, 190.0f * u,
-               150.0f * u, &pos, &size);
-  igSetNextWindowPos(pos, adj_pos ? ImGuiCond_Appearing : ImGuiCond_Always,
-                     (ImVec2){0, 0});
-  igSetNextWindowSize(size, adj_size ? ImGuiCond_Appearing : ImGuiCond_Always);
-  if (adj_size)
-    igSetNextWindowSizeConstraints(
-        (ImVec2){fminf(190.0f * u, vp->WorkSize.x - 12.0f),
-                 fminf(150.0f * u, vp->WorkSize.y - 12.0f)},
-        (ImVec2){vp->WorkSize.x - 12.0f, vp->WorkSize.y - 12.0f}, NULL, NULL);
+  ImFont *font = ntl_pick_font(env, us->ntl_chat_font, false);
+  ImFont *bold = ntl_pick_font(env, us->ntl_chat_font, true);
+  float W = vp->WorkSize.x, H = vp->WorkSize.y;
+  ui_leaderboard_rect lb;
+  ui_overlay_get_leaderboard_rect(&lb);
+  bool stats = us->ntl_players_stats;
 
-  ImGuiWindowFlags wf = ImGuiWindowFlags_NoTitleBar |
-                        ImGuiWindowFlags_NoCollapse |
+  /* Default size comes from the leaderboard: same width, same text size. */
+  float auto_w = lb.valid ? lb.w : ntl_clampf(0.16f * W, 170.0f * u, 300.0f * u);
+  float auto_px = lb.valid ? lb.text_px : 14.0f * u;
+  float tscale = ntl_clampf(us->ntl_players_text_scale, 0.5f, 2.0f);
+
+  ntl_member sorted[NTL_MAX_TEAM];
+  int n = S.count;
+  memcpy(sorted, S.members, sizeof(ntl_member) * (size_t)n);
+  qsort(sorted, (size_t)n, sizeof(ntl_member), ntl_member_cmp);
+  global_chat_teammate jsr[16];
+  int jn = stats ? global_chat_get_teammates(env, jsr, 16) : 0;
+
+  /* text size: follows the box width when the player resized it */
+  float w, px;
+  if (us->ntl_players_size_custom) {
+    w = ntl_clampf(us->ntl_players_rel_w * W, 90.0f * u, W - 12.0f);
+    px = auto_px * ntl_clampf(w / auto_w, 0.5f, 3.5f) * tscale;
+  } else {
+    px = auto_px * tscale;
+    w = auto_w;
+  }
+  px = ntl_px(ntl_clampf(px, 8.0f, 72.0f));
+  float rowh = px * 1.4f;
+
+  /* Stats mode: widen (auto size only) so name + numbers fit. */
+  ntl_tok toks[NTL_MAX_TEAM][5];
+  int ntoks[NTL_MAX_TEAM];
+  float gap_tok = px * 0.7f;
+  if (stats) {
+    float need = 0.0f;
+    for (int i = 0; i < n; ++i) {
+      const char *nm = ntl_clean_name(sorted[i].nick);
+      bool me = us->nickname[0] && !strcmp(nm, us->nickname);
+      ntoks[i] = ntl_row_tokens(env, &sorted[i], me, ntl_player_in_game(&sorted[i]),
+                                toks[i], jsr, jn);
+      float sw = 0.0f;
+      for (int k = 0; k < ntoks[i]; ++k)
+        sw += ntl_measure(font, px * 0.88f, toks[i][k].t, 0.0f).x +
+              (k ? gap_tok : 0.0f);
+      (void)sw;
+      float nw = ntl_measure(me ? bold : font, px, nm, 0.0f).x;
+      float row_need = nw + sw + px * 1.2f;
+      if (row_need > need) need = row_need;
+    }
+    if (!us->ntl_players_size_custom && need > w) w = fminf(need, W - 12.0f);
+  }
+
+  float edit_h = editing ? px * 2.3f : 0.0f;
+  float content_h = (n > 0 ? n : 1) * rowh;
+  float max_auto_h = lb.valid ? fmaxf((lb.bottom - lb.y) * 0.65f, rowh * 4.0f)
+                              : fmaxf(H * 0.30f, rowh * 4.0f);
+  float h;
+  if (us->ntl_players_size_custom)
+    h = ntl_clampf(us->ntl_players_rel_h * H, rowh * 2.0f + edit_h, H - 12.0f);
+  else
+    h = fminf(content_h, max_auto_h) + edit_h;
+  if (editing && h < edit_h + rowh * 3.0f) h = edit_h + rowh * 3.0f;
+  h = fminf(h, H - 12.0f);
+
+  float x, y;
+  if (us->ntl_players_pos_custom) {
+    x = vp->WorkPos.x + us->ntl_players_rel_x * W;
+    y = vp->WorkPos.y + us->ntl_players_rel_y * H;
+  } else {
+    float right = lb.valid ? lb.x + lb.w : W - 8.0f * u;
+    x = right - w;
+    y = lb.valid ? lb.bottom + 6.0f * u : 8.0f * u + 40.0f * u;
+  }
+  x = ntl_clampf(x, vp->WorkPos.x, vp->WorkPos.x + W - w);
+  y = ntl_clampf(y, vp->WorkPos.y, vp->WorkPos.y + H - h);
+  ImVec2 pos = {x, y}, size = {w, h};
+
+  igSetNextWindowPos(pos, ImGuiCond_Always, (ImVec2){0, 0});
+  igSetNextWindowSize(size, ImGuiCond_Always);
+  ImGuiWindowFlags wf = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
                         ImGuiWindowFlags_NoSavedSettings |
                         ImGuiWindowFlags_NoScrollbar |
                         ImGuiWindowFlags_NoScrollWithMouse |
-                        ImGuiWindowFlags_NoBackground;
-  if (!adj_pos) wf |= ImGuiWindowFlags_NoMove;
-  if (!adj_size) wf |= ImGuiWindowFlags_NoResize;
-
+                        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove |
+                        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoFocusOnAppearing |
+                        ImGuiWindowFlags_NoNav;
   igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding, (ImVec2){0, 0});
   igPushStyleVar_Float(ImGuiStyleVar_WindowBorderSize, 0.0f);
   igPushStyleVar_Float(ImGuiStyleVar_WindowRounding, 0.0f);
-  ImGuiIO *io = igGetIO_Nil();
-  bool old_title_only = io->ConfigWindowsMoveFromTitleBarOnly;
-  if (adjusting) io->ConfigWindowsMoveFromTitleBarOnly = false;
+  igPushFont(font, px);
 
   if (igBegin("##ntl_players_box", NULL, wf)) {
     ImVec2 wp, ws;
     igGetWindowPos(&wp);
     igGetWindowSize(&ws);
-#ifdef ANDROID
-    android_ui_capture_rect(wp.x, wp.y, wp.x + ws.x, wp.y + ws.y);
-#endif
-    if (adjusting) ntl_track_rect(vp, S.adj_players);
     ImDrawList *dl = igGetWindowDrawList();
     ImVec2 br = {wp.x + ws.x, wp.y + ws.y};
-    float lh = igGetTextLineHeight();
-    float hh = 40.0f * u;
-    ntl_frame(dl, wp, br, u, hh);
+#ifdef ANDROID
+    bool scrollable = content_h > ws.y - edit_h + 1.0f;
+    if (editing || scrollable) android_ui_capture_rect(wp.x, wp.y, br.x, br.y);
+#endif
 
-    char title[48];
-    snprintf(title, sizeof title, "PLAYERS  %d", S.count);
-    ImDrawList_AddText_Vec2(dl, (ImVec2){wp.x + 14.0f * u, wp.y + (hh - lh) * 0.5f},
-                            IM_COL32(255, 255, 255, 255), title, NULL);
-    float bh = 26.0f * u, cw_btn = 30.0f * u;
-    if (ntl_pill(dl, "##ntl_pl_close", "x",
-                 (ImVec2){br.x - 10.0f * u - cw_btn, wp.y + (hh - bh) * 0.5f},
-                 (ImVec2){cw_btn, bh}, false, 9.0f * u) && !adjusting)
-      S.players_open = false;
+    float list_y = wp.y + edit_h;
+    ImVec2 list_size = {ws.x, ws.y - edit_h};
 
-    if (adjusting) {
-      const char *msg = adj_pos ? "Drag this box where you want it"
-                                : "Drag the bottom-right corner to resize";
-      ImVec2 ts;
-      igCalcTextSize(&ts, msg, NULL, false, ws.x - 24.0f * u);
-      ImDrawList_AddText_Vec2(
-          dl, (ImVec2){wp.x + (ws.x - ts.x) * 0.5f, wp.y + hh + (ws.y - hh - ts.y) * 0.5f},
-          IM_COL32(215, 200, 255, 255), msg, NULL);
-    } else {
-      igSetCursorScreenPos((ImVec2){wp.x + 8.0f * u, wp.y + hh + 6.0f * u});
-      igPushStyleVar_Float(ImGuiStyleVar_ScrollbarSize, 4.0f * u);
-      igBeginChild_Str("##ntl_plist",
-                       (ImVec2){ws.x - 16.0f * u, ws.y - hh - 12.0f * u}, 0,
-                       ImGuiWindowFlags_NoBackground);
-      ImDrawList *cdl = igGetWindowDrawList();
-      ImVec2 avail;
-      igGetContentRegionAvail(&avail);
-      float cw = avail.x;
-
-      ntl_member sorted[NTL_MAX_TEAM];
-      int n = S.count;
-      memcpy(sorted, S.members, sizeof(ntl_member) * (size_t)n);
-      qsort(sorted, (size_t)n, sizeof(ntl_member), ntl_member_cmp);
-
-      if (n == 0) igTextDisabled("Nobody online yet.");
-      float row_h = lh * 2.0f + 10.0f * u;
-      for (int i = 0; i < n; ++i) {
-        const char *nm = ntl_clean_name(sorted[i].nick);
-        bool me = us->nickname[0] && !strcmp(nm, us->nickname);
-        bool in_game = strcmp(sorted[i].srv, "_GAME_MENU_") != 0 && sorted[i].srv[0];
-        ImVec2 row;
-        igGetCursorScreenPos(&row);
-        ImDrawList_AddRectFilled(
-            cdl, row, (ImVec2){row.x + cw, row.y + row_h - 4.0f * u},
-            me ? IM_COL32(110, 66, 200, 120) : IM_COL32(40, 30, 70, 170),
-            10.0f * u, 0);
-        ImDrawList_AddCircleFilled(
-            cdl, (ImVec2){row.x + 12.0f * u, row.y + (row_h - 4.0f * u) * 0.5f},
-            5.0f * u, in_game ? IM_COL32(90, 235, 130, 255) : IM_COL32(150, 140, 175, 255), 12);
-        char line1[96];
-        snprintf(line1, sizeof line1, me ? "%s (you)" : "%s", nm);
-        ImDrawList_AddText_Vec2(cdl, (ImVec2){row.x + 26.0f * u, row.y + 3.0f * u},
-                                ntl_name_u32(nm), line1, NULL);
-        char line2[64];
-        if (in_game)
-          snprintf(line2, sizeof line2, "Score %d  -  Rank %d", sorted[i].score,
-                   sorted[i].rank);
-        else
-          snprintf(line2, sizeof line2, "In menu");
-        ImDrawList_AddText_Vec2(cdl,
-                                (ImVec2){row.x + 26.0f * u, row.y + 3.0f * u + lh},
-                                IM_COL32(190, 178, 225, 255), line2, NULL);
-        igDummy((ImVec2){cw, row_h});
+    if (editing) {
+      /* Visible outline + a strip with DONE / RESET, drag anywhere to move. */
+      ImDrawList_AddRectFilled(dl, wp, br, ntl_a(30, 20, 60, 0.45f), 0.6f * px, 0);
+      ImDrawList_AddRect(dl, wp, br, ntl_a(120, 230, 160, 0.95f), 0.6f * px, 0,
+                         fmaxf(1.0f, px * 0.1f));
+      /* whole-box move handle (submitted first; buttons / grip sit on top) */
+      igSetCursorScreenPos(wp);
+      igInvisibleButton("##ntl_pl_move", ws, 0);
+      float dx = 0, dy = 0;
+      bool rel = false;
+      if (ntl_drag(3, pos, size, &dx, &dy, &rel)) {
+        ImVec2 np = {ntl_clampf(S.drag_pos0.x + dx, vp->WorkPos.x,
+                                vp->WorkPos.x + W - w),
+                     ntl_clampf(S.drag_pos0.y + dy, vp->WorkPos.y,
+                                vp->WorkPos.y + H - h)};
+        us->ntl_players_pos_custom = true;
+        ntl_store_rect(vp, np, size, &us->ntl_players_rel_x, &us->ntl_players_rel_y,
+                       NULL, NULL);
       }
-      if (igIsWindowHovered(0) && !igIsAnyItemActive() &&
-          igIsMouseDragging(0, 6.0f))
-        igSetScrollY_Float(igGetScrollY() - igGetIO_Nil()->MouseDelta.y);
-      igEndChild();
-      igPopStyleVar(1);
+      if (rel) save_user_settings(us);
+
+      float cph = px * 1.6f, cy = wp.y + (edit_h - cph) * 0.5f;
+      float dw = px * 4.4f, rw = px * 4.8f;
+      if (ntl_chip(dl, bold, px * 0.85f, "##ntl_pl_done", "DONE",
+                   (ImVec2){wp.x + px * 0.5f, cy}, (ImVec2){dw, cph},
+                   ntl_a(40, 150, 80, 0.98f), ntl_a(60, 190, 105, 1.0f),
+                   IM_COL32(245, 255, 248, 255), 0.5f * px)) {
+        S.players_edit = false;
+        if (S.adjust != NTL_CHAT_ADJUST_NONE) ntl_team_set_adjust_mode(env, NTL_CHAT_ADJUST_NONE);
+        save_user_settings(us);
+      }
+      if (ntl_chip(dl, bold, px * 0.85f, "##ntl_pl_reset", "RESET",
+                   (ImVec2){wp.x + px * 1.0f + dw, cy}, (ImVec2){rw, cph},
+                   ntl_a(150, 30, 40, 0.95f), ntl_a(220, 60, 70, 1.0f),
+                   IM_COL32(255, 240, 240, 255), 0.5f * px)) {
+        us->ntl_players_pos_custom = false;
+        us->ntl_players_size_custom = false;
+        save_user_settings(us);
+      }
+      ntl_text(dl, font, px * 0.7f,
+               (ImVec2){wp.x + px * 1.5f + dw + rw, cy + cph * 0.2f},
+               ntl_a(215, 245, 225, 0.95f), "drag to move", 0.0f, true);
+    }
+
+    /* ---- list ---- */
+    igSetCursorScreenPos((ImVec2){wp.x, list_y});
+    igPushStyleVar_Float(ImGuiStyleVar_ScrollbarSize, 0.3f * px);
+    igPushStyleColor_Vec4(ImGuiCol_ScrollbarBg, (ImVec4){0, 0, 0, 0});
+    igPushStyleColor_Vec4(ImGuiCol_ScrollbarGrab, (ImVec4){1, 1, 1, 0.25f});
+    ImGuiWindowFlags cf = ImGuiWindowFlags_NoBackground;
+    if (editing) cf |= ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoScrollbar;
+    igBeginChild_Str("##ntl_plist", list_size, 0, cf);
+    ImDrawList *cdl = igGetWindowDrawList();
+    ImVec2 avail;
+    igGetContentRegionAvail(&avail);
+    float cw = avail.x;
+
+    if (n == 0) {
+      ImVec2 cp;
+      igGetCursorScreenPos(&cp);
+      ntl_text(cdl, font, px, cp, ntl_a(215, 205, 245, 0.8f),
+               "No teammates online", 0.0f, true);
+      igDummy((ImVec2){cw, rowh});
+    }
+    for (int i = 0; i < n; ++i) {
+      const char *nm = ntl_clean_name(sorted[i].nick);
+      bool me = us->nickname[0] && !strcmp(nm, us->nickname);
+      bool in_game = ntl_player_in_game(&sorted[i]);
+      ImVec2 row;
+      igGetCursorScreenPos(&row);
+      float ty = row.y + (rowh - px) * 0.5f;
+      float alpha = in_game ? 1.0f : 0.55f;
+      ImU32 ncol = me ? ntl_a(255, 228, 140, alpha)
+                      : ntl_scale_alpha(ntl_name_u32(nm), alpha);
+      ImFont *nf = me ? bold : font;
+      float name_max = cw - px * 0.3f;
+      if (stats) {
+        float sx = row.x + cw - px * 0.2f;
+        for (int k = ntoks[i] - 1; k >= 0; --k) {
+          ImVec2 ts = ntl_measure(font, px * 0.88f, toks[i][k].t, 0.0f);
+          sx -= ts.x;
+          ntl_text(cdl, font, px * 0.88f,
+                   (ImVec2){sx, row.y + (rowh - px * 0.88f) * 0.5f},
+                   ntl_scale_alpha(toks[i][k].col, alpha), toks[i][k].t, 0.0f, true);
+          sx -= gap_tok;
+        }
+        name_max = sx + gap_tok - row.x - px * 0.4f;
+      }
+      ImVec4 clip = {row.x, row.y - 2.0f, row.x + fmaxf(name_max, px), row.y + rowh + 2.0f};
+      {
+        float o = fmaxf(1.0f, px * 0.065f);
+        ImDrawList_AddText_FontPtr(cdl, nf, px, (ImVec2){row.x + px * 0.15f + o, ty + o},
+                                   NTL_RGBA(0, 0, 0, (int)(190 * alpha)), nm, NULL,
+                                   0.0f, &clip);
+        ImDrawList_AddText_FontPtr(cdl, nf, px, (ImVec2){row.x + px * 0.15f, ty},
+                                   ncol, nm, NULL, 0.0f, &clip);
+      }
+      igDummy((ImVec2){cw, rowh});
+    }
+    if (!editing && igIsWindowHovered(0) && !igIsAnyItemActive() &&
+        igIsMouseDragging(0, 6.0f))
+      igSetScrollY_Float(igGetScrollY() - igGetIO_Nil()->MouseDelta.y);
+    igEndChild();
+    igPopStyleColor(2);
+    igPopStyleVar(1);
+
+    if (editing) {
+      float grip = px * 1.6f;
+      igSetCursorScreenPos((ImVec2){br.x - grip, br.y - grip});
+      igInvisibleButton("##ntl_pl_grip", (ImVec2){grip, grip}, 0);
+      float dx = 0, dy = 0;
+      bool rel = false;
+      if (ntl_drag(4, pos, size, &dx, &dy, &rel)) {
+        ImVec2 ns = {ntl_clampf(S.drag_size0.x + dx, 90.0f * u,
+                                vp->WorkPos.x + W - pos.x),
+                     ntl_clampf(S.drag_size0.y + dy, rowh * 3.0f + edit_h,
+                                vp->WorkPos.y + H - pos.y)};
+        us->ntl_players_size_custom = true;
+        if (!us->ntl_players_pos_custom) {
+          us->ntl_players_pos_custom = true;
+          ntl_store_rect(vp, pos, size, &us->ntl_players_rel_x,
+                         &us->ntl_players_rel_y, NULL, NULL);
+        }
+        ntl_store_rect(vp, pos, ns, NULL, NULL, &us->ntl_players_rel_w,
+                       &us->ntl_players_rel_h);
+      }
+      if (rel) save_user_settings(us);
+      bool hotg = igIsItemHovered(0) || igIsItemActive();
+      for (int i = 0; i < 3; ++i) {
+        float o = grip * (0.30f + 0.22f * i);
+        ImDrawList_AddLine(dl, (ImVec2){br.x - o - 2.0f, br.y - 4.0f},
+                           (ImVec2){br.x - 4.0f, br.y - o - 2.0f},
+                           hotg ? IM_COL32(255, 255, 255, 240)
+                                : ntl_a(120, 230, 160, 0.95f),
+                           fmaxf(1.5f, px * 0.1f));
+      }
     }
   }
   igEnd();
-  io->ConfigWindowsMoveFromTitleBarOnly = old_title_only;
+  igPopFont();
   igPopStyleVar(3);
+  (void)g;
 }
 
 ntl_chat_adjust_mode ntl_team_get_adjust_mode(void) {
   return (ntl_chat_adjust_mode)S.adjust;
 }
 
+/* Any non-NONE mode = "edit layout": the players box gets its outline and
+ * handles. (The chat box can always be dragged by its header and resized by
+ * its corner, so there is no separate position / size mode any more.) The
+ * new position / size is saved live as it is dragged; confirming just makes
+ * sure it is written out. */
 void ntl_team_set_adjust_mode(tenv *env, ntl_chat_adjust_mode mode) {
   if (!env || !env->usr) return;
   user_settings *us = &env->usr->usrs;
-  if (mode == NTL_CHAT_ADJUST_NONE && S.adjust != NTL_CHAT_ADJUST_NONE) {
-    /* Confirm: keep whatever rects were last tracked. */
-    if (S.adj_chat[2] > 0.01f) {
-      us->ntl_chat_rel_x = S.adj_chat[0];
-      us->ntl_chat_rel_y = S.adj_chat[1];
-      us->ntl_chat_rel_w = S.adj_chat[2];
-      us->ntl_chat_rel_h = S.adj_chat[3];
-    }
-    if (S.adj_players[2] > 0.01f) {
-      us->ntl_players_rel_x = S.adj_players[0];
-      us->ntl_players_rel_y = S.adj_players[1];
-      us->ntl_players_rel_w = S.adj_players[2];
-      us->ntl_players_rel_h = S.adj_players[3];
-    }
+  if (mode == NTL_CHAT_ADJUST_NONE && S.adjust != NTL_CHAT_ADJUST_NONE)
     save_user_settings(us);
-  }
   S.adjust = (int)mode;
-  memset(S.adj_chat, 0, sizeof S.adj_chat);
-  memset(S.adj_players, 0, sizeof S.adj_players);
+  if (mode != NTL_CHAT_ADJUST_NONE) {
+    us->ntl_players_visible = true;
+    us->ntl_chat_minimized = false;
+  }
 }
 
 void ntl_team_toggle_chat(tenv *env) {
   if (!env || !env->usr) return;
   user_settings *us = &env->usr->usrs;
   us->ntl_chat_minimized = !us->ntl_chat_minimized;
-  if (!us->ntl_chat_minimized) S.scroll_chat_bottom = true;
+  if (us->ntl_chat_minimized) ntl_mark_read();
+  else {
+    S.box_view = 0;
+  }
   save_user_settings(us);
 }
 
@@ -1778,13 +2754,13 @@ void ntl_team_draw(tenv *env) {
   user_settings *us = &env->usr->usrs;
   ImGuiViewport *vp = igGetMainViewport();
   float u = ntl_ui_scale(env);
-  igPushFont(env->usr->imgui_data.regular_font[us->ui_font_size],
-             env->usr->imgui_data.regular_font[us->ui_font_size]->LegacySize);
-  if (S.players_open || adjusting) ntl_draw_players_box(env, vp, u);
+  /* The players box lives under the leaderboard, so it only shows in a match
+     (or while it is being moved / resized). */
+  if ((us->ntl_players_visible && g->curr_screen == PLAYING) || adjusting ||
+      S.players_edit)
+    ntl_draw_players_box(env, vp, u);
   ntl_draw_chat_box(env, vp, u);
-  igPopFont();
 }
-
 
 void ntl_team_destroy(tenv *env) {
   (void)env;
@@ -1882,8 +2858,8 @@ void ntl_team_panel(tenv *env) {
   static int ntl_tab = -1;
   if (ntl_tab < 0) ntl_tab = ntl_creds_ok(us) ? 2 : 0;
   ntl_chat_adjust_mode chat_adjust_mode = ntl_team_get_adjust_mode();
-  bool pos_active = chat_adjust_mode == NTL_CHAT_ADJUST_POSITION;
-  bool size_active = chat_adjust_mode == NTL_CHAT_ADJUST_SIZE;
+  bool edit_active = chat_adjust_mode != NTL_CHAT_ADJUST_NONE;
+  (void)edit_active;
 
   /* While moving / resizing the chat window, get the big panel out of the way
      (it would cover the screen) and show just a small Confirm bar. */
@@ -1906,14 +2882,15 @@ void ntl_team_panel(tenv *env) {
                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_AlwaysAutoResize);
     igPushTextWrapPos(igGetCursorPosX() + bar_w);
-    igTextWrapped("%s", pos_active
-                            ? "Drag the chat window to where you want it, then tap Confirm."
-                            : "Drag the chat window's edge or corner to resize it, then tap Confirm.");
+    igTextWrapped("%s",
+                  "Drag the chat header to move it and its bottom-right corner "
+                  "to resize it. Drag the players box (green outline) the same "
+                  "way. Then tap Confirm.");
     igPopTextWrapPos();
     igSpacing();
     igPushStyleColor_Vec4(ImGuiCol_Button,
                           (ImVec4){0.20f, 0.62f, 0.30f, 1.0f});
-    if (igButton(pos_active ? "CONFIRM POSITION" : "CONFIRM SIZE",
+    if (igButton("CONFIRM LAYOUT",
                  (ImVec2){bar_w, igGetFrameHeight() * 1.6f})) {
       ntl_team_set_adjust_mode(env, NTL_CHAT_ADJUST_NONE);
     }
@@ -2301,46 +3278,128 @@ void ntl_team_panel(tenv *env) {
   } else if (ntl_tab == 2) {
   crystal_section("Chat window");
   igCheckbox("Collapse chat to a small button", &us->ntl_chat_minimized);
-  igCheckbox("Show players box", &S.players_open);
   igSpacing();
-  crystal_section("Chat position");
 
+  igText("Opacity");
+  igSameLine(0, 8);
+  igSetNextItemWidth(-1);
+  {
+    float pct = us->ntl_chat_opacity * 100.0f;
+    if (igSliderFloat("##ntl_op_p", &pct, 2.0f, 100.0f, "%.0f%%",
+                      ImGuiSliderFlags_AlwaysClamp))
+      us->ntl_chat_opacity = pct / 100.0f;
+  }
+  igText("Text size");
+  igSameLine(0, 8);
+  igSetNextItemWidth(-1);
+  igSliderFloat("##ntl_ts_p", &us->ntl_chat_text_scale, 0.6f, 1.8f, "%.2fx",
+                ImGuiSliderFlags_AlwaysClamp);
+  igTextDisabled("Text also grows and shrinks with the box when you resize it.");
+  igSpacing();
+
+  crystal_section("Font");
+  {
+    ImVec2 fav;
+    igGetContentRegionAvail(&fav);
+    float fw = (fav.x - style->ItemSpacing.x) * 0.5f;
+    for (int i = 0; i < NTL_FONT_COUNT; ++i) {
+      bool sel = us->ntl_chat_font == i;
+      if (i % 2) igSameLine(0, -1);
+      igPushStyleColor_Vec4(ImGuiCol_Button,
+                            sel ? (ImVec4){0.510f, 0.294f, 0.910f, 0.95f}
+                                : (ImVec4){0.200f, 0.160f, 0.320f, 0.85f});
+      igPushFont(ntl_pick_font(env, i, sel), igGetFontSize());
+      igPushID_Int(300 + i);
+      if (igButton(ntl_font_defs[i].label, (ImVec2){fw, igGetFrameHeight() * 1.2f}))
+        us->ntl_chat_font = i;
+      igPopID();
+      igPopFont();
+      igPopStyleColor(1);
+    }
+  }
+  igSpacing();
+
+  crystal_section("Layout");
+  igTextWrapped("The chat box can also be moved by its header and resized "
+                "by its bottom-right corner right in the game.");
+  igSpacing();
   float chat_btn_h = igGetFrameHeight() * 1.8f;
-
-  if (pos_active)
-    igPushStyleColor_Vec4(ImGuiCol_Button, (ImVec4){0.20f, 0.62f, 0.30f, 1.0f});
-  if (igButton(pos_active ? "CONFIRM POSITION" : "ADJUST POSITION",
-              (ImVec2){-1.0f, chat_btn_h})) {
-    ntl_team_set_adjust_mode(env, pos_active ?
-                                NTL_CHAT_ADJUST_NONE :
-                                NTL_CHAT_ADJUST_POSITION);
+  if (igButton("EDIT LAYOUT (chat + players)", (ImVec2){-1.0f, chat_btn_h}))
+    ntl_team_set_adjust_mode(env, NTL_CHAT_ADJUST_POSITION);
+  igSpacing();
+  if (igButton("Reset chat position and size", (ImVec2){-1.0f, 0.0f})) {
+    us->ntl_chat_rel_x = 0.012f;
+    us->ntl_chat_rel_y = 0.020f;
+    us->ntl_chat_rel_w = 0.36f;
+    us->ntl_chat_rel_h = 0.44f;
+    us->ntl_chat_opacity = 0.20f;
+    us->ntl_chat_text_scale = 1.0f;
   }
-  if (pos_active) igPopStyleColor(1);
-
   igSpacing();
 
-  if (size_active)
-    igPushStyleColor_Vec4(ImGuiCol_Button, (ImVec4){0.20f, 0.62f, 0.30f, 1.0f});
-  if (igButton(size_active ? "CONFIRM SIZE" : "ADJUST SIZE",
-              (ImVec2){-1.0f, chat_btn_h})) {
-    ntl_team_set_adjust_mode(env, size_active ?
-                                NTL_CHAT_ADJUST_NONE :
-                                NTL_CHAT_ADJUST_SIZE);
-  }
-  if (size_active) igPopStyleColor(1);
+  crystal_section("Sounds");
+  if (igCheckbox("Beep on incoming SOS", &us->ntl_beep_sos) && us->ntl_beep_sos)
+    ntl_play_sound(0);
+  if (igCheckbox("Beep when a new player joins", &us->ntl_beep_new_player) &&
+      us->ntl_beep_new_player)
+    ntl_play_sound(1);
+  if (igCheckbox("Beep on incoming chat message", &us->ntl_beep_chat) &&
+      us->ntl_beep_chat)
+    ntl_play_sound(2);
+  igCheckbox("Turning SOS on also posts \"Help me!\"", &us->ntl_sos_send_help);
+  igSpacing();
 
-  if (chat_adjust_mode != NTL_CHAT_ADJUST_NONE) {
-    igSpacing();
-    igTextWrapped(
-        "%s",
-        pos_active ?
-            "Drag the chat box where you want it, then tap "
-            "Confirm position." :
-            "Drag the chat window's edge or corner, then tap "
-            "Confirm size.");
+  crystal_section("Quick messages");
+  igTextWrapped("One-tap buttons shown at the top of the chat box. Label is "
+                "the button text, message is what gets sent.");
+  {
+    static char ql[GLOBAL_CHAT_QM_SLOTS][16], qt[GLOBAL_CHAT_QM_SLOTS][96];
+    static bool qseeded = false;
+    if (!qseeded) {
+      for (int i = 0; i < GLOBAL_CHAT_QM_SLOTS; ++i)
+        global_chat_qm_get(i, ql[i], sizeof ql[i], qt[i], sizeof qt[i]);
+      qseeded = true;
+    }
+    ImVec2 qav;
+    igGetContentRegionAvail(&qav);
+    float lw = qav.x * 0.28f;
+    for (int i = 0; i < GLOBAL_CHAT_QM_SLOTS; ++i) {
+      igPushID_Int(400 + i);
+      igSetNextItemWidth(lw);
+      bool e1 = igInputTextWithHint("##ql", "Label", ql[i], 7,
+                                    ImGuiInputTextFlags_None, NULL, NULL);
+      igSameLine(0, -1);
+      igSetNextItemWidth(-1);
+      bool e2 = igInputTextWithHint("##qt", "Message", qt[i], 80,
+                                    ImGuiInputTextFlags_None, NULL, NULL);
+      if (e1 || e2) global_chat_qm_set(i, ql[i], qt[i]);
+      igPopID();
+    }
   }
 
   } else {
+  crystal_section("Players box");
+  igCheckbox("Show players box", &us->ntl_players_visible);
+  igCheckbox("Show stats (score, rank, ping, FPS)", &us->ntl_players_stats);
+  igTextDisabled("Off = names only. FPS is shown for you; teammates show "
+                 "score, rank and ping.");
+  igSpacing();
+  igText("Text size");
+  igSameLine(0, 8);
+  igSetNextItemWidth(-1);
+  igSliderFloat("##ntl_pts", &us->ntl_players_text_scale, 0.6f, 1.8f, "%.2fx",
+                ImGuiSliderFlags_AlwaysClamp);
+  igTextDisabled("By default the box sits under the leaderboard, with its "
+                 "width and text size.");
+  igSpacing();
+  if (igButton("Move / resize players box", (ImVec2){-1.0f, igGetFrameHeight() * 1.5f}))
+    ntl_team_set_adjust_mode(env, NTL_CHAT_ADJUST_POSITION);
+  if (igButton("Snap back under the leaderboard", (ImVec2){-1.0f, 0.0f})) {
+    us->ntl_players_pos_custom = false;
+    us->ntl_players_size_custom = false;
+    us->ntl_players_text_scale = 1.0f;
+  }
+  igSpacing();
   crystal_section("Online players");
   igBeginChild_Str("##ntl_members", (ImVec2){0, 320.0f * ui_s},
                    ImGuiChildFlags_Borders, ImGuiWindowFlags_None);

@@ -1,4 +1,5 @@
 #ifndef ANDROID
+#include <stdio.h>
 #include "imgui_setup.h"
 
 #define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
@@ -8,6 +9,7 @@
 
 #include "user.h"
 #include "game/profile_emoji.h"
+#include "game/ntl_fonts.h"
 
 void imgui_init(tenv* env) {
   tuser_data* usr = env->usr;
@@ -77,6 +79,40 @@ void imgui_init(tenv* env) {
                                    (const ImWchar[]){0xe900, 0xeaea, 0});
   }
 
+  /* NTL team chat fonts. 0/1 reuse the existing regular / mono fonts; the
+   * others are bundled ntl_<name>_{regular,bold}.ttf files. Each gets the
+   * regular UI font merged in as a fallback so symbols a family lacks still
+   * draw. ImGui 1.92 scales any font to any size, so one load is enough. */
+  usr->imgui_data.ntl_font[0] = usr->imgui_data.regular_font[0];
+  usr->imgui_data.ntl_font_bold[0] = usr->imgui_data.regular_font_bold[0];
+  usr->imgui_data.ntl_font[1] = usr->imgui_data.mono_font[0];
+  usr->imgui_data.ntl_font_bold[1] = usr->imgui_data.mono_font_bold[0];
+  for (int f = 2; f < NTL_FONT_COUNT; f++) {
+    for (int bold = 0; bold < 2; bold++) {
+      char path[128];
+      snprintf(path, sizeof path, "app/res/fonts/ntl_%s_%s.ttf",
+               ntl_font_defs[f].file, bold ? "bold" : "regular");
+      ImFont* font = ImFontAtlas_AddFontFromFileTTF(io->Fonts, path, 20.0f,
+                                                    NULL, NULL);
+      if (font) {
+        ImFontConfig* fb = ImFontConfig_ImFontConfig();
+        fb->MergeMode = true;
+        ImFontAtlas_AddFontFromFileTTF(
+            io->Fonts,
+            bold ? "app/res/fonts/regular_bold.ttf"
+                 : "app/res/fonts/regular_regular.ttf",
+            20.0f, fb, PROFILE_EMOJI_GLYPH_RANGES);
+        ImFontConfig_destroy(fb);
+      }
+      if (bold)
+        usr->imgui_data.ntl_font_bold[f] =
+            font ? font : usr->imgui_data.regular_font_bold[0];
+      else
+        usr->imgui_data.ntl_font[f] =
+            font ? font : usr->imgui_data.regular_font[0];
+    }
+  }
+
   io->ConfigFlags |= ImGuiConfigFlags_DockingEnable;
   io->IniFilename = NULL;
 
@@ -143,4 +179,5 @@ void imgui_destroy() {
   igImplGlfw_Shutdown();
   igImplVulkan_Shutdown();
   igDestroyContext(NULL);
-}#endif
+}
+#endif

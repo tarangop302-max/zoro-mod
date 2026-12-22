@@ -318,6 +318,19 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->enemy_skin_color[0] = 1.0f;
   usr_settings->enemy_skin_color[1] = 1.0f;
   usr_settings->enemy_skin_color[2] = 1.0f;
+  memset(usr_settings->ntl_ui_reserved, 0, sizeof usr_settings->ntl_ui_reserved);
+  usr_settings->ntl_chat_opacity = 0.20f;
+  usr_settings->ntl_chat_text_scale = 1.0f;
+  usr_settings->ntl_players_text_scale = 1.0f;
+  usr_settings->ntl_chat_font = 2; /* NTL_FONT_DEFAULT (Inter) */
+  usr_settings->ntl_players_visible = true;
+  usr_settings->ntl_players_stats = false;
+  usr_settings->ntl_players_pos_custom = false;
+  usr_settings->ntl_players_size_custom = false;
+  usr_settings->ntl_beep_sos = true;
+  usr_settings->ntl_beep_new_player = false;
+  usr_settings->ntl_beep_chat = false;
+  usr_settings->ntl_sos_send_help = true;
   usr_settings->arrow_sync_with_zoom = true;
   usr_settings->head_dot_color[0] = 1.0f;
   usr_settings->head_dot_color[1] = 1.0f;
@@ -497,9 +510,16 @@ void read_user_settings(user_settings* usr_settings) {
   size_t v236_prefix = offsetof(user_settings, native_text_box_reserved);
   size_t v237_prefix = offsetof(user_settings, center_line_color_reserved);
   size_t v238_prefix = offsetof(user_settings, enemy_skin_color_reserved);
+  size_t v239_prefix = offsetof(user_settings, ntl_ui_reserved);
   size_t bytes_to_read;
   if ((size_t)file_size >= sizeof loaded)
     bytes_to_read = sizeof loaded;
+  else if ((size_t)file_size >= v239_prefix)
+    /* A file saved before the NTL chat opacity / font / players-box options
+       existed ends at v239_prefix (it already contains the Enemy skin
+       colour). Keep every saved value; the new options keep their
+       defaults. */
+    bytes_to_read = v239_prefix;
   else if ((size_t)file_size >= v238_prefix)
     /* A file saved before the Enemy skin colour existed ends at v238_prefix.
        Keep every saved value; the colour stays white. */
@@ -898,6 +918,25 @@ void read_user_settings(user_settings* usr_settings) {
         loaded.center_line_color[m][c] = 1.0f;
     }
   }
+  if (!isfinite(loaded.ntl_chat_opacity) || loaded.ntl_chat_opacity < 0.0f ||
+      loaded.ntl_chat_opacity > 1.0f)
+    loaded.ntl_chat_opacity = 0.20f;
+  if (!isfinite(loaded.ntl_chat_text_scale) || loaded.ntl_chat_text_scale < 0.5f ||
+      loaded.ntl_chat_text_scale > 2.0f)
+    loaded.ntl_chat_text_scale = 1.0f;
+  if (!isfinite(loaded.ntl_players_text_scale) ||
+      loaded.ntl_players_text_scale < 0.5f || loaded.ntl_players_text_scale > 2.0f)
+    loaded.ntl_players_text_scale = 1.0f;
+  if (loaded.ntl_chat_font < 0 || loaded.ntl_chat_font >= 7)
+    loaded.ntl_chat_font = 2;
+  loaded.ntl_players_visible = loaded.ntl_players_visible ? true : false;
+  loaded.ntl_players_stats = loaded.ntl_players_stats ? true : false;
+  loaded.ntl_players_pos_custom = loaded.ntl_players_pos_custom ? true : false;
+  loaded.ntl_players_size_custom = loaded.ntl_players_size_custom ? true : false;
+  loaded.ntl_beep_sos = loaded.ntl_beep_sos ? true : false;
+  loaded.ntl_beep_new_player = loaded.ntl_beep_new_player ? true : false;
+  loaded.ntl_beep_chat = loaded.ntl_beep_chat ? true : false;
+  loaded.ntl_sos_send_help = loaded.ntl_sos_send_help ? true : false;
   for (int c = 0; c < 3; ++c) {
     float v = loaded.enemy_skin_color[c];
     if (!isfinite(v) || v < 0.0f || v > 1.0f)

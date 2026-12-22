@@ -35,6 +35,10 @@ remain in force for their parts.
    - Vulkan Memory Allocator (thermite/src/external/vma/)
    - Mongoose (app/src/external/, see LICENSE.txt there)
    - bundled fonts (app/res/fonts/, see LICENSE.txt and OFL.txt there)
+   - NTL sound effects (app/res/sounds/ntl_*.mp3) taken from the NTL MOD
+     browser extension; they remain the property of the NTL authors
+   - team chat fonts Inter, Nunito, Poppins, Rajdhani, Chakra Petch
+     (app/res/fonts/ntl_*.ttf, SIL OFL 1.1, see OFL-ntl-fonts.txt there)
 
 5. Slither.io
    Slither.io names, artwork and trademarks belong to their owners. This mod

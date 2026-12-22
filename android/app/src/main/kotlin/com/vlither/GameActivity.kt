@@ -115,6 +115,66 @@ open class GameActivity : NativeActivity() {
             }.start()
         }
 
+        /* ---- NTL sounds (assets/sounds/ntl_{sos,beep,chat}.mp3) ----
+           id 0 = incoming SOS, 1 = new player joined, 2 = chat message.
+           Played through a SoundPool so a tap is instant and several can
+           overlap. Falls back to a plain tone if the files are missing. */
+        private val ntlSoundFiles = arrayOf(
+            "sounds/ntl_sos.mp3", "sounds/ntl_beep.mp3", "sounds/ntl_chat.mp3")
+        private var soundPool: android.media.SoundPool? = null
+        private val soundIds = IntArray(3)
+        private val soundReady = BooleanArray(3)
+
+        private fun ensureSoundPool(activity: Activity) {
+            synchronized(toneLock) {
+                if (soundPool != null) return
+                val attrs = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_GAME)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val sp = android.media.SoundPool.Builder()
+                    .setMaxStreams(4).setAudioAttributes(attrs).build()
+                sp.setOnLoadCompleteListener { _, sampleId, status ->
+                    if (status == 0) synchronized(toneLock) {
+                        for (i in soundIds.indices)
+                            if (soundIds[i] == sampleId) soundReady[i] = true
+                    }
+                }
+                for (i in ntlSoundFiles.indices) {
+                    try {
+                        activity.assets.openFd(ntlSoundFiles[i]).use {
+                            soundIds[i] = sp.load(it, 1)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "ntl sound load failed: ${ntlSoundFiles[i]}: ${e.message}")
+                    }
+                }
+                soundPool = sp
+            }
+        }
+
+        @JvmStatic
+        fun playNtlSound(activity: Activity, id: Int) {
+            if (id < 0 || id >= ntlSoundFiles.size) return
+            Thread {
+                try {
+                    ensureSoundPool(activity)
+                    var played = false
+                    synchronized(toneLock) {
+                        val sp = soundPool
+                        if (sp != null && soundReady[id]) {
+                            sp.play(soundIds[id], 1f, 1f, 1, 0, 1f)
+                            played = true
+                        }
+                    }
+                    if (!played && id == 0)
+                        beep(android.media.ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 600)
+                } catch (e: Exception) {
+                    Log.e(TAG, "playNtlSound error: ${e.message}")
+                }
+            }.start()
+        }
+
         /** kind 0 = urgent alert (teammate sent SOS), 1 = short confirm. */
         @JvmStatic
         fun playSosBeep(activity: Activity, kind: Int) {

@@ -20,6 +20,12 @@ android {
     namespace 'com.vlither'
     compileSdk 34
 
+    // The NTL sound effects are read with AssetManager.openFd(), which needs
+    // them stored uncompressed in the APK.
+    androidResources {
+        noCompress 'mp3'
+    }
+
     defaultConfig {
         applicationId "com.vlither"
         minSdk 26

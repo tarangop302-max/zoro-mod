@@ -45,6 +45,11 @@ ntl_chat_adjust_mode ntl_team_get_adjust_mode(void);
 void ntl_team_set_adjust_mode(tenv* env, ntl_chat_adjust_mode mode);
 void ntl_team_destroy(tenv* env);
 
+/* True while the NTL players box is on screen (team login set, box turned
+ * on). The old JSR "Teammates" list under the leaderboard hides then, since
+ * the players box sits in the same spot. */
+bool ntl_team_players_box_active(tenv* env);
+
 /* Shared minimap marker rendering (circle/diamond/triangle
  * with a dark border), also used by global_chat.c so both
  * systems' dots render identically. */

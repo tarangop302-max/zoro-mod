@@ -1,12 +1,15 @@
 #ifdef ANDROID
 
 #include <time.h>
+#include <stdio.h>
+#include <stdlib.h>
 #define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
 #include "cimgui/cimgui.h"
 #include "imgui_setup.h"
 #include "android_jni.h"
 #include "user.h"
 #include "game/profile_emoji.h"
+#include "game/ntl_fonts.h"
 #include "android_glfw_shim.h"
 
 #include <android/asset_manager.h>
@@ -465,6 +468,69 @@ void imgui_init(tenv* env) {
 
 #undef LOAD_FONT
 #undef LOAD_FONT_RET
+    }
+
+    /* NTL team chat fonts. 0/1 reuse the regular / mono fonts above; the
+       others are bundled assets (fonts/ntl_<name>_{regular,bold}.ttf). Each
+       gets the regular UI font merged in as a fallback so symbols a family
+       lacks still draw. The fallback bytes are read once and shared
+       (FontDataOwnedByAtlas = false) instead of copied per font. ImGui 1.92
+       scales any font to any size, so one ImFont per family is enough. */
+    usr->imgui_data.ntl_font[0]      = usr->imgui_data.regular_font[0];
+    usr->imgui_data.ntl_font_bold[0] = usr->imgui_data.regular_font_bold[0];
+    usr->imgui_data.ntl_font[1]      = usr->imgui_data.mono_font[0];
+    usr->imgui_data.ntl_font_bold[1] = usr->imgui_data.mono_font_bold[0];
+    {
+        static void* fb_buf[2] = {NULL, NULL};
+        static int   fb_len[2] = {0, 0};
+        const char* fb_path[2] = {"fonts/regular_regular.ttf",
+                                  "fonts/regular_bold.ttf"};
+        for (int w = 0; w < 2; w++) {
+            AAsset* a = AAssetManager_open(am, fb_path[w], AASSET_MODE_BUFFER);
+            if (a) {
+                fb_len[w] = (int)AAsset_getLength(a);
+                fb_buf[w] = malloc((size_t)fb_len[w]);
+                if (fb_buf[w]) AAsset_read(a, fb_buf[w], (size_t)fb_len[w]);
+                else fb_len[w] = 0;
+                AAsset_close(a);
+            }
+        }
+        float ntl_base = 20.0f * ui_scale;
+        for (int f = 2; f < NTL_FONT_COUNT; f++) {
+            for (int w = 0; w < 2; w++) {
+                char path[96];
+                snprintf(path, sizeof path, "fonts/ntl_%s_%s.ttf",
+                         ntl_font_defs[f].file, w ? "bold" : "regular");
+                ImFont* font = NULL;
+                AAsset* a = AAssetManager_open(am, path, AASSET_MODE_BUFFER);
+                if (a) {
+                    off_t len = AAsset_getLength(a);
+                    void* buf = malloc((size_t)len);
+                    if (buf) {
+                        AAsset_read(a, buf, (size_t)len);
+                        font = ImFontAtlas_AddFontFromMemoryTTF(
+                            io->Fonts, buf, (int)len, ntl_base, NULL, NULL);
+                        if (!font) free(buf);
+                    }
+                    AAsset_close(a);
+                }
+                if (font && fb_buf[w]) {
+                    ImFontConfig* fb = ImFontConfig_ImFontConfig();
+                    fb->MergeMode = true;
+                    fb->FontDataOwnedByAtlas = false;
+                    ImFontAtlas_AddFontFromMemoryTTF(
+                        io->Fonts, fb_buf[w], fb_len[w], ntl_base, fb,
+                        PROFILE_EMOJI_GLYPH_RANGES);
+                    ImFontConfig_destroy(fb);
+                }
+                if (w)
+                    usr->imgui_data.ntl_font_bold[f] =
+                        font ? font : usr->imgui_data.regular_font_bold[0];
+                else
+                    usr->imgui_data.ntl_font[f] =
+                        font ? font : usr->imgui_data.regular_font[0];
+            }
+        }
     }
 
     io->ConfigFlags |= ImGuiConfigFlags_DockingEnable;

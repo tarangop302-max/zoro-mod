@@ -1691,15 +1691,15 @@ static void ntl_draw_chat_box(tenv *env, ImGuiViewport *vp, float u) {
 
   ImVec2 pos, size;
   ntl_win_rect(vp, us->ntl_chat_rel_x, us->ntl_chat_rel_y, us->ntl_chat_rel_w,
-               us->ntl_chat_rel_h, 240.0f * u, 190.0f * u, &pos, &size);
+               us->ntl_chat_rel_h, 280.0f * u, 220.0f * u, &pos, &size);
 
   /* The text size follows the box: scale by how much bigger/smaller the box is
      than the default one (geometric mean of width and height). */
-  float ref_w = 0.36f * vp->WorkSize.x, ref_h = 0.44f * vp->WorkSize.y;
+  float ref_w = 0.22f * vp->WorkSize.x, ref_h = 0.40f * vp->WorkSize.y;
   float box_scale = collapsed ? 1.0f
                               : ntl_clampf(sqrtf((size.x / ref_w) * (size.y / ref_h)),
-                                           0.55f, 2.2f);
-  float fs = ntl_px(ntl_clampf(15.0f * u * box_scale * usr_scale, 9.0f, 64.0f));
+                                           0.75f, 2.4f);
+  float fs = ntl_px(ntl_clampf(19.0f * u * box_scale * usr_scale, 12.0f, 72.0f));
 
   long unread = ntl_unread_count();
   char sos_who[64] = "";
@@ -2348,9 +2348,9 @@ static void ntl_draw_chat_box(tenv *env, ImGuiViewport *vp, float u) {
         bool rel = false;
         if (ntl_drag(2, pos, size, &dx, &dy, &rel)) {
           ImVec2 ns = {
-              ntl_clampf(S.drag_size0.x + dx, fminf(240.0f * u, vp->WorkSize.x - 12.0f),
+              ntl_clampf(S.drag_size0.x + dx, fminf(280.0f * u, vp->WorkSize.x - 12.0f),
                          vp->WorkPos.x + vp->WorkSize.x - pos.x),
-              ntl_clampf(S.drag_size0.y + dy, fminf(190.0f * u, vp->WorkSize.y - 12.0f),
+              ntl_clampf(S.drag_size0.y + dy, fminf(220.0f * u, vp->WorkSize.y - 12.0f),
                          vp->WorkPos.y + vp->WorkSize.y - pos.y)};
           ntl_store_rect(vp, pos, ns, NULL, NULL, &us->ntl_chat_rel_w,
                          &us->ntl_chat_rel_h);

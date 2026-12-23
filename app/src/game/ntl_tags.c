@@ -43,7 +43,8 @@
 /* ---- community ("custom") tags: uploaded through NTL's site -------------
  * Ids 368..666 and >= 756 (NTL main-mt.js). Their pictures are not bundled:
  * they come from tags/cstags (list, picture inline) or newtag.php?id=N. */
-#define NT_COMM_MAX 600
+#define NT_COMM_MAX 1200
+#define NT_PAGES 3 /* atlas pages, allocated only when needed */
 #define NT_CATLAS_W 2048
 #define NT_CATLAS_H 2048
 #define NT_CPAD 2
@@ -78,6 +79,7 @@ typedef struct {
   uint8_t *webp;   /* downloaded, waiting to be decoded                   */
   size_t webp_n;
   uint8_t state;
+  uint8_t page;         /* atlas page holding the picture              */
   uint8_t meta_default; /* metadata guessed (only the id was known)       */
   uint8_t tries;        /* failed downloads so far (auto retry up to 3)   */
   double retry_at;
@@ -86,13 +88,16 @@ static ctag_t s_ct[NT_COMM_MAX];
 static int s_nct = 0;
 static int16_t s_cindex[65536];           /* tag id -> index in s_ct, -1     */
 static bool s_cindex_init = false;
-static uint8_t *s_catlas = NULL;          /* CPU copy of the atlas (RGBA)    */
-static int s_sx = 0, s_sy = 0, s_sh = 0;  /* shelf packer                    */
-static bool s_catlas_dirty = false;
+typedef struct {
+  uint8_t *rgba;       /* CPU copy of the page */
+  int sx, sy, sh;      /* shelf packer         */
+  bool dirty;
+  texture *tex;
+  VkDescriptorSet ds;
+  unsigned long long id;
+} cpage_t;
+static cpage_t s_pages[NT_PAGES];
 static double s_catlas_next_upload = 0.0;
-static texture *s_ctex = NULL;
-static VkDescriptorSet s_cds = VK_NULL_HANDLE;
-static unsigned long long s_ctex_id = 0;
 static struct { texture *tex; VkDescriptorSet ds; int frames; } s_retire[6];
 static int s_disp[NTL_TAG_COUNT + NT_COMM_MAX]; /* picker order: tag ids   */
 static int s_ndisp = 0;
@@ -243,9 +248,9 @@ static bool resolve(int id, const ntl_tag_def **def, unsigned long long *tex,
     return true;
   }
   int i = ct_find(id);
-  if (i < 0 || s_ct[i].state != CT_READY || !s_ctex_id) return false;
+  if (i < 0 || s_ct[i].state != CT_READY || !s_pages[s_ct[i].page].id) return false;
   *def = &s_ct[i].def;
-  *tex = s_ctex_id;
+  *tex = s_pages[s_ct[i].page].id;
   *atw = NT_CATLAS_W;
   *ath = NT_CATLAS_H;
   return true;
@@ -316,35 +321,63 @@ static void md5_hex(const char *s, char out[33]) {
 }
 
 /* ---- picture atlas for the downloaded tags ----------------------------- */
+/* The tag the player is wearing or has just asked for. */
+static bool tag_wanted(int id) { return id == s_sel || id == s_user_req || (s_auth_pending && id == s_auth_id); }
+
+/* 2x2 box filter, in place. Colour is weighted by alpha to avoid dark edges. */
+static void halve(uint8_t *p, int *w, int *h) {
+  int nw = *w / 2, nh = *h / 2;
+  for (int y = 0; y < nh; ++y)
+    for (int x = 0; x < nw; ++x) {
+      unsigned c[3] = {0, 0, 0}, a = 0;
+      for (int k = 0; k < 4; ++k) {
+        const uint8_t *q = p + ((size_t)(y * 2 + k / 2) * *w + x * 2 + k % 2) * 4;
+        for (int j = 0; j < 3; ++j) c[j] += q[j] * q[3];
+        a += q[3];
+      }
+      uint8_t *d = p + ((size_t)y * nw + x) * 4;
+      for (int j = 0; j < 3; ++j) d[j] = (uint8_t)(a ? c[j] / a : 0);
+      d[3] = (uint8_t)(a / 4);
+    }
+  *w = nw;
+  *h = nh;
+}
+
 static bool atlas_place(ctag_t *t, const uint8_t *rgba, int w, int h) {
   if (w < 1 || h < 1 || w > 700 || h > 700) return false;
-  if (!s_catlas) {
-    s_catlas = (uint8_t *)calloc((size_t)NT_CATLAS_W * NT_CATLAS_H, 4);
-    if (!s_catlas) return false;
-  }
   int pw = w + 2 * NT_CPAD, ph = h + 2 * NT_CPAD;
-  if (s_sx + pw > NT_CATLAS_W) { /* next shelf */
-    s_sy += s_sh;
-    s_sx = 0;
-    s_sh = 0;
+  for (int n = 0; n < NT_PAGES; ++n) {
+    cpage_t *pg = &s_pages[n];
+    if (!pg->rgba) {
+      pg->rgba = (uint8_t *)calloc((size_t)NT_CATLAS_W * NT_CATLAS_H, 4);
+      if (!pg->rgba) return false;
+    }
+    if (pg->sx + pw > NT_CATLAS_W) { /* next shelf */
+      pg->sy += pg->sh;
+      pg->sx = 0;
+      pg->sh = 0;
+    }
+    if (pg->sy + ph > NT_CATLAS_H) continue; /* page full */
+    int ox = pg->sx + NT_CPAD, oy = pg->sy + NT_CPAD;
+    for (int y = -1; y <= h; ++y) {
+      int sy = y < 0 ? 0 : y >= h ? h - 1 : y;
+      uint8_t *drow = pg->rgba + ((size_t)(oy + y) * NT_CATLAS_W + ox - 1) * 4;
+      const uint8_t *srow = rgba + (size_t)sy * w * 4;
+      memcpy(drow + 4, srow, (size_t)w * 4);
+      memcpy(drow, srow, 4);                            /* left gutter pixel  */
+      memcpy(drow + (size_t)(w + 1) * 4, srow + (size_t)(w - 1) * 4, 4); /* right */
+    }
+    pg->sx += pw;
+    if (ph > pg->sh) pg->sh = ph;
+    pg->dirty = true;
+    t->page = (uint8_t)n;
+    t->def.ax = (short)ox;
+    t->def.ay = (short)oy;
+    t->def.aw = (short)w;
+    t->def.ah = (short)h;
+    return true;
   }
-  if (s_sy + ph > NT_CATLAS_H) return false;
-  int ox = s_sx + NT_CPAD, oy = s_sy + NT_CPAD;
-  for (int y = -1; y <= h; ++y) {
-    int sy = y < 0 ? 0 : y >= h ? h - 1 : y;
-    uint8_t *drow = s_catlas + ((size_t)(oy + y) * NT_CATLAS_W + ox - 1) * 4;
-    const uint8_t *srow = rgba + (size_t)sy * w * 4;
-    memcpy(drow + 4, srow, (size_t)w * 4);
-    memcpy(drow, srow, 4);                            /* left gutter pixel  */
-    memcpy(drow + (size_t)(w + 1) * 4, srow + (size_t)(w - 1) * 4, 4); /* right */
-  }
-  s_sx += pw;
-  if (ph > s_sh) s_sh = ph;
-  t->def.ax = (short)ox;
-  t->def.ay = (short)oy;
-  t->def.aw = (short)w;
-  t->def.ah = (short)h;
-  return true;
+  return false;
 }
 
 static void retire_push(tenv *env, texture *tex, VkDescriptorSet ds) {
@@ -376,33 +409,53 @@ static void retire_tick(tenv *env, bool flush) {
   }
 }
 
+/* Upload one changed page per call. */
 static void atlas_upload(tenv *env) {
-  if (!s_catlas) return;
-  texture *tex = create_mipmap_texture_from_pixels(env->ctx, s_catlas, NT_CATLAS_W, NT_CATLAS_H);
-  if (!tex) return;
-  VkDescriptorSet ds = igImplVulkan_AddTexture(env->usr->r->linear_sampler, tex->view,
-                                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  if (s_ctex) retire_push(env, s_ctex, s_cds);
-  s_ctex = tex;
-  s_cds = ds;
-  s_ctex_id = (unsigned long long)(uintptr_t)ds;
-  s_catlas_dirty = false;
+  for (int n = 0; n < NT_PAGES; ++n) {
+    cpage_t *pg = &s_pages[n];
+    if (!pg->dirty || !pg->rgba) continue;
+    texture *tex = create_mipmap_texture_from_pixels(env->ctx, pg->rgba, NT_CATLAS_W, NT_CATLAS_H);
+    if (!tex) return;
+    VkDescriptorSet ds = igImplVulkan_AddTexture(env->usr->r->linear_sampler, tex->view,
+                                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (pg->tex) retire_push(env, pg->tex, pg->ds);
+    pg->tex = tex;
+    pg->ds = ds;
+    pg->id = (unsigned long long)(uintptr_t)ds;
+    pg->dirty = false;
+    return;
+  }
+}
+
+/* Next entry in `state`: the player's own tag first, then free tags, then the
+ * uploaded ones, so a long community list never delays or crowds out the rest. */
+static int ct_next(int state) {
+  for (int pass = 0; pass < 3; ++pass)
+    for (int i = 0; i < s_nct; ++i) {
+      int id = s_ct[i].def.id;
+      if (s_ct[i].state != state) continue;
+      if (pass == 0 ? tag_wanted(id) : pass == 1 ? free_id_ok(id) : true) return i;
+    }
+  return -1;
 }
 
 /* Decode a couple of queued pictures per frame so a big list never stalls. */
 static void decode_some(void) {
-  int budget = 2;
-  for (int i = 0; i < s_nct && budget > 0; ++i) {
+  for (int budget = 2; budget > 0; --budget) {
+    int i = ct_next(CT_HAVE_WEBP);
+    if (i < 0) return;
     ctag_t *t = &s_ct[i];
-    if (t->state != CT_HAVE_WEBP) continue;
-    budget--;
     uint8_t *rgba = NULL;
     int w = 0, h = 0;
     bool ok = webp_decode_rgba(t->webp, t->webp_n, &rgba, &w, &h);
     free(t->webp);
     t->webp = NULL;
     t->webp_n = 0;
-    if (ok && atlas_place(t, rgba, w, h)) {
+    int aw = w, ah = h;
+    /* store large uploaded pictures at half size (they are drawn small) */
+    if (ok && !free_id_ok(t->def.id) && !tag_wanted(t->def.id) && (w > 150 || h > 150))
+      halve(rgba, &aw, &ah);
+    if (ok && atlas_place(t, rgba, aw, ah)) {
       t->state = CT_READY;
       if (t->meta_default) {
         /* Only the id was known. Every bundled NTL tag follows one rule: the
@@ -415,7 +468,6 @@ static void decode_some(void) {
         t->def.bx = -32;
         t->def.by = (short)(-(h + 42) / 2);
       }
-      s_catlas_dirty = true;
       s_disp_dirty = true;
     } else {
       t->state = CT_FAILED;
@@ -632,7 +684,7 @@ static void fcache_load(void) {
   fseek(f, 0, SEEK_END);
   long n = ftell(f);
   fseek(f, 0, SEEK_SET);
-  if (n > 16 && n < 12 * 1024 * 1024) {
+  if (n > 16 && n < 32 * 1024 * 1024) {
     char *buf = (char *)malloc((size_t)n + 1);
     if (buf) {
       size_t got = fread(buf, 1, (size_t)n, f);
@@ -657,7 +709,7 @@ static void cache_load(void) {
   fseek(f, 0, SEEK_END);
   long n = ftell(f);
   fseek(f, 0, SEEK_SET);
-  if (n > 16 && n < 12 * 1024 * 1024) {
+  if (n > 16 && n < 32 * 1024 * 1024) {
     char *buf = (char *)malloc((size_t)n + 1);
     if (buf) {
       size_t got = fread(buf, 1, (size_t)n, f);
@@ -961,11 +1013,14 @@ static void net_pump(void) {
       t->retry_at = 0.0; /* retry a picture whose download failed */
       t->state = CT_NEED_IMG;
     }
-    if (t->state == CT_NEED_IMG && now >= s_img_next) {
+  }
+  if (now >= s_img_next) {
+    int i = ct_next(CT_NEED_IMG);
+    if (i >= 0) {
       char path[80];
-      snprintf(path, sizeof path, "/newtag.php?id=%d", t->def.id);
+      snprintf(path, sizeof path, "/newtag.php?id=%d", s_ct[i].def.id);
       s_img_next = now + 0.6; /* one picture at a time, spaced out (a burst gets refused) */
-      rq_start(RQ_IMG, t->def.id, path);
+      rq_start(RQ_IMG, s_ct[i].def.id, path);
       return;
     }
   }
@@ -1175,7 +1230,10 @@ static int comm_add_by_text(const char *text) {
   comm_ensure_loaded();
   s_user_req = (int)id;
   int i = ct_add((int)id);
-  if (i < 0) return -1;
+  if (i < 0) {
+    status_set("Tag list is full");
+    return -1;
+  }
   ctag_t *t = &s_ct[i];
 
   /* a free tag from the server list: no password, just select it */
@@ -1194,7 +1252,11 @@ static int comm_add_by_text(const char *text) {
   }
 
   /* a password was given: unlock the tag for use */
-  bool has_pass = tok2[0] && !isdigit((unsigned char)tok2[0]) && tok2[0] != '#' && tok2[0] != '-';
+  /* exactly two words is "id password", even for an all-digit password; the
+     longer "!loadtag id w h c1 c2 bx by" line is handled further down */
+  int used = 0;
+  sscanf(text, " %*d %*s %n", &used);
+  bool has_pass = tok2[0] && used > 0 && !text[used];
   if (is_tag_cmd || has_pass) {
     if (!tok2[0]) {
       status_set("Use: !tag id password");
@@ -1289,7 +1351,33 @@ static void cfg_load(void) {
               : NTL_TAG_NONE;
 }
 
+#define NT_RECENT 12
+#define NT_RECENT_FILE "ntl_tags_recent.cfg"
+static int s_recent[NT_RECENT], s_nrecent = 0;
+
+static void recent_load(void) {
+  FILE *f = open_named(NT_RECENT_FILE, "rb");
+  if (!f) return;
+  s_nrecent = 0;
+  while (s_nrecent < NT_RECENT && fscanf(f, "%d", &s_recent[s_nrecent]) == 1) s_nrecent++;
+  fclose(f);
+}
+static void recent_push(int id) {
+  if (id < 0 || (s_nrecent && s_recent[0] == id)) return;
+  int i = 0;
+  while (i < s_nrecent && s_recent[i] != id) i++;
+  if (i == s_nrecent && s_nrecent < NT_RECENT) s_nrecent++;
+  if (i >= NT_RECENT) i = NT_RECENT - 1;
+  memmove(s_recent + 1, s_recent, (size_t)i * sizeof s_recent[0]);
+  s_recent[0] = id;
+  FILE *f = open_named(NT_RECENT_FILE, "wb");
+  if (!f) return;
+  for (int k = 0; k < s_nrecent; ++k) fprintf(f, "%d\n", s_recent[k]);
+  fclose(f);
+}
+
 static void cfg_save(void) {
+  recent_push(s_sel);
   FILE *f = open_cfg("wb");
   if (!f) return;
   cfg_file c = {NT_CFG_MAGIC, s_sel, (uint8_t)(s_show_normal ? 1 : 0),
@@ -1482,6 +1570,7 @@ void ntl_tags_init(tenv *env) {
   (void)env;
   build_index();
   auth_load();
+  recent_load();
   cfg_load();
   comm_ensure_loaded(); /* tags 304+ and uploaded tags must be ready in a match, not only after the editor was opened */
   memset(s_ants, 0, sizeof s_ants);
@@ -1499,15 +1588,14 @@ void ntl_tags_destroy(tenv *env) {
     s_rq.kind = RQ_NONE;
   }
   retire_tick(env, true);
-  if (s_ctex) {
-    igImplVulkan_RemoveTexture(s_cds);
-    destroy_texture(env->ctx, s_ctex);
-    s_ctex = NULL;
-    s_cds = VK_NULL_HANDLE;
-    s_ctex_id = 0;
+  for (int n = 0; n < NT_PAGES; ++n) {
+    if (s_pages[n].tex) {
+      igImplVulkan_RemoveTexture(s_pages[n].ds);
+      destroy_texture(env->ctx, s_pages[n].tex);
+    }
+    free(s_pages[n].rgba);
   }
-  free(s_catlas);
-  s_catlas = NULL;
+  memset(s_pages, 0, sizeof s_pages);
   for (int i = 0; i < s_nct; ++i) {
     free(s_ct[i].webp);
     s_ct[i].webp = NULL;
@@ -1535,7 +1623,9 @@ void ntl_tags_update(tenv *env) {
     net_pump();
     decode_some();
     retire_tick(env, false);
-    if (s_catlas_dirty && now >= s_catlas_next_upload) {
+    bool dirty = false;
+    for (int n = 0; n < NT_PAGES; ++n) dirty |= s_pages[n].dirty;
+    if (dirty && now >= s_catlas_next_upload) {
       s_catlas_next_upload = now + 0.8;
       atlas_upload(env);
     }
@@ -1838,17 +1928,28 @@ static void draw_cell(ImDrawList *dl, ImVec2 a, ImVec2 b, int id, bool sel, bool
   }
   if (!tag_open(id)) { /* community tag: amber = needs password, green = unlocked */
     bool unlocked = auth_find(id) != NULL;
-    ImDrawList_AddCircleFilled(dl, (ImVec2){b.x - 7, a.y + 7}, 4.0f,
-                               unlocked ? 0xFF60D060u : 0xFF3CBEFFu, 12);
+    float u = (b.x - a.x) * 0.07f;
+    ImVec2 o = {b.x - u * 2.4f, a.y + u * 2.0f};
+    ImU32 col = unlocked ? 0xFF60D060u : 0xFF3CBEFFu;
+    float lift = unlocked ? u * 0.6f : 0.0f; /* open shackle */
+    ImDrawList_AddRect(dl, (ImVec2){o.x - u * 0.6f, o.y - u - lift}, (ImVec2){o.x + u * 0.6f, o.y + u * 0.3f - lift},
+                       col, u * 0.6f, 0, u * 0.3f);
+    ImDrawList_AddRectFilled(dl, (ImVec2){o.x - u, o.y}, (ImVec2){o.x + u, o.y + u * 1.5f}, col, u * 0.25f, 0);
   }
 }
 
-static bool s_open_add = false, s_open_pw = false, s_open_big = false;
-static char s_id_buf[160];
-static char s_pw_buf[64];
-static int s_pw_id = 0;
+static bool s_open_pw = false, s_open_big = false, s_show_pw = false, s_info = false;
+static char s_id_buf[160], s_uid_buf[8], s_pw_buf[64], s_find_buf[8];
 static float s_goal_big = -1.0f;
 static bool s_scroll_big_sel = false;
+static int s_tab = 0, s_look = NTL_TAG_NONE; /* open tab, previewed tag */
+
+static void open_unlock(int id) {
+  s_uid_buf[0] = s_pw_buf[0] = 0;
+  if (id >= 0) snprintf(s_uid_buf, sizeof s_uid_buf, "%d", id);
+  s_show_pw = false;
+  s_open_pw = true;
+}
 
 static void select_tag(int id) {
   if (tag_open(id) || auth_find(id)) {
@@ -1856,10 +1957,63 @@ static void select_tag(int id) {
     cfg_save();
     status_set("Tag selected - shows from your next life");
   } else {
-    s_pw_id = id;
-    s_pw_buf[0] = 0;
-    s_open_pw = true;
+    open_unlock(id);
   }
+}
+
+/* With a password: check it with the server. Without: just download. */
+static void unlock_submit(void) {
+  int id = atoi(s_uid_buf);
+  if (!s_pw_buf[0] || tag_open(id)) {
+    comm_add_by_text(s_uid_buf);
+    return;
+  }
+  int i = comm_id_ok(id) ? ct_add(id) : -1;
+  if (i < 0) {
+    status_set("That tag ID cannot be used");
+    return;
+  }
+  s_user_req = id;
+  if (s_ct[i].state == CT_META || s_ct[i].state == CT_FAILED) {
+    if (!s_ct[i].def.w) ct_default_meta(&s_ct[i]);
+    s_ct[i].tries = 0;
+    s_ct[i].state = CT_NEED_IMG;
+  }
+  md5_hex(s_pw_buf, s_auth_md5);
+  s_auth_id = id;
+  s_auth_pending = true;
+  s_auth_tries = 0;
+  s_auth_retry_at = 0.0;
+  status_set("Checking password...");
+}
+
+/* On-screen digits, so an ID never needs the letter keyboard. */
+static void keypad(char *buf, size_t cap, float w) {
+  static const char *const k[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "Clear", "0", "Del"};
+  float bw = (w - 2 * igGetStyle()->ItemSpacing.x) / 3.0f;
+  for (int i = 0; i < 12; ++i) {
+    if (i % 3) igSameLine(0, -1);
+    if (igButton(k[i], (ImVec2){bw, 0})) {
+      size_t n = strlen(buf);
+      if (i == 9) buf[0] = 0;
+      else if (i == 11) { if (n) buf[n - 1] = 0; }
+      else if (n + 1 < cap && n < 5) { buf[n] = k[i][0]; buf[n + 1] = 0; }
+    }
+  }
+}
+
+static bool in_tab(int id) {
+  if (s_find_buf[0]) {
+    char t[12];
+    snprintf(t, sizeof t, "%d", id);
+    return !strncmp(t, s_find_buf, strlen(s_find_buf));
+  }
+  if (s_tab == 0) return tag_open(id);
+  if (s_tab == 1) return !tag_open(id);
+  if (s_tab == 2) return auth_find(id) != NULL;
+  for (int i = 0; i < s_nrecent; ++i)
+    if (s_recent[i] == id) return true;
+  return false;
 }
 
 static void tag_modals(tenv *env) {
@@ -1875,9 +2029,10 @@ static void tag_modals(tenv *env) {
     s_open_big = false;
     s_goal_big = -1.0f;
     s_scroll_big_sel = true;
+    s_look = s_sel;
   }
   igSetNextWindowPos((ImVec2){W * 0.5f, H * 0.5f}, ImGuiCond_Always, (ImVec2){0.5f, 0.5f});
-  igSetNextWindowSize((ImVec2){fminf(W * 0.62f, W - 40.0f), H * 0.88f}, ImGuiCond_Always);
+  igSetNextWindowSize((ImVec2){fminf(W * 0.92f, W - 40.0f), H * 0.92f}, ImGuiCond_Always);
   if (igBeginPopupModal("Tags##big", NULL,
                         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar |
@@ -1888,23 +2043,39 @@ static void tag_modals(tenv *env) {
     float fh = igGetFrameHeight();
     /* header */
     {
+      int left = 0;
+      for (int i = 0; i < s_nct; ++i)
+        if (s_ct[i].state == CT_NEED_IMG || s_ct[i].state == CT_HAVE_WEBP) left++;
       igAlignTextToFramePadding();
-      igTextColored((ImVec4){0.80f, 0.72f, 1.0f, 1.0f}, "TAGS");
+      if (s_sel >= 0) igText("Your tag: #%d", s_sel);
+      else igText("No tag selected");
       igSameLine(0, bst->ItemSpacing.x * 2);
-      bool is_status = nowb < s_status_until && s_status[0];
-      if (is_status)
-        igTextDisabled("%s", s_status);
-      else if (s_sel >= 0)
-        igTextDisabled("Your tag: #%d", s_sel);
-      else
-        igTextDisabled("Tap a tag to use it");
-      if (!is_status) {
-        igSameLine(0, bst->ItemSpacing.x * 2);
-        igTextDisabled("| %s", s_fdiag);
-        if (s_idiag[0]) {
-          igSameLine(0, bst->ItemSpacing.x * 2);
-          igTextDisabled("| %s", s_idiag);
+      if (nowb < s_status_until && s_status[0]) igTextDisabled("%s", s_status);
+      else if (left) igTextDisabled("Syncing... %d left", left);
+      igSameLine(0, bst->ItemSpacing.x * 2);
+      if (igButton("Info", (ImVec2){0, 0})) s_info = !s_info;
+      if (s_info) igTextWrapped("%s  %s", s_fdiag, s_idiag);
+
+      static const char *const tabs[4] = {"Free", "Uploaded", "My tags", "Recent"};
+      for (int i = 0; i < 4; ++i) {
+        if (i) igSameLine(0, -1);
+        bool on = s_tab == i && !s_find_buf[0];
+        if (on) igPushStyleColor_Vec4(ImGuiCol_Button, (ImVec4){0.55f, 0.35f, 0.90f, 1.0f});
+        if (igButton(tabs[i], (ImVec2){0, 0})) {
+          s_tab = i;
+          s_find_buf[0] = 0;
+          s_goal_big = 0.0f;
         }
+        if (on) igPopStyleColor(1);
+      }
+      igSameLine(0, bst->ItemSpacing.x * 3);
+      char find[24];
+      snprintf(find, sizeof find, s_find_buf[0] ? "ID: %s###find" : "Search ID###find", s_find_buf);
+      if (igButton(find, (ImVec2){0, 0})) igOpenPopup_Str("##findpad", 0);
+      if (igBeginPopup("##findpad", 0)) {
+        keypad(s_find_buf, sizeof s_find_buf, igGetFontSize() * 14.0f);
+        s_goal_big = 0.0f;
+        igEndPopup();
       }
     }
     ImVec2 av;
@@ -1912,7 +2083,7 @@ static void tag_modals(tenv *env) {
     float footer_h = fh + bst->ItemSpacing.y;
     igPushStyleVar_Float(ImGuiStyleVar_ChildRounding, 10.0f);
     igPushStyleColor_Vec4(ImGuiCol_ChildBg, (ImVec4){0.176f, 0.106f, 0.306f, 0.35f});
-    bool vis = igBeginChild_Str("##ntl_big_grid", (ImVec2){av.x, av.y - footer_h},
+    bool vis = igBeginChild_Str("##ntl_big_grid", (ImVec2){av.x * 0.68f, av.y - footer_h},
                                 ImGuiChildFlags_Borders,
                                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (vis) {
@@ -1925,7 +2096,12 @@ static void tag_modals(tenv *env) {
       if (cols < 1) cols = 1;
       cell = (cav.x - gap * (cols - 1)) / cols; /* stretch tiles to fill the row */
       float pitch_y = cell + gap;
-      int n = s_ndisp, rows = (n + cols - 1) / cols;
+      static int list[NTL_TAG_COUNT + NT_COMM_MAX];
+      int n = 0;
+      for (int i = 0; i < s_ndisp; ++i)
+        if (in_tab(s_disp[i])) list[n++] = s_disp[i];
+      int rows = (n + cols - 1) / cols;
+      if (!n) igTextDisabled("No tags here yet");
       igDummy((ImVec2){cav.x, rows * pitch_y - gap});
       ImVec2 wp, wsz;
       igGetWindowPos(&wp);
@@ -1935,7 +2111,7 @@ static void tag_modals(tenv *env) {
       if (s_scroll_big_sel) {
         s_scroll_big_sel = false;
         for (int i = 0; i < n; ++i)
-          if (s_disp[i] == s_sel) {
+          if (list[i] == s_sel) {
             s_goal_big = (i / cols) * pitch_y - (wsz.y - cell) * 0.5f;
             if (s_goal_big < 0) s_goal_big = 0;
           }
@@ -1993,22 +2169,37 @@ static void tag_modals(tenv *env) {
         if (b.y < wp.y || a.y > wp.y + wsz.y) continue;
         bool hot = hov && !drag_moved && io->MousePos.x >= a.x && io->MousePos.x <= b.x &&
                    io->MousePos.y >= a.y && io->MousePos.y <= b.y;
-        draw_cell(dl, a, b, s_disp[i], s_disp[i] == s_sel, hot, true);
+        draw_cell(dl, a, b, list[i], list[i] == s_look, hot, true);
       }
-      if (tap >= 0) {
-        int id = s_disp[tap];
-        if (tag_open(id) || auth_find(id)) {
-          select_tag(id);
-          igCloseCurrentPopup();
-        } else {
-          select_tag(id); /* asks for the password */
-          igCloseCurrentPopup();
-        }
-      }
+      if (tap >= 0) s_look = list[tap];
     }
     igEndChild();
     igPopStyleColor(1);
     igPopStyleVar(1);
+    igSameLine(0, -1);
+    if (igBeginChild_Str("##ntl_look", (ImVec2){0, av.y - footer_h}, ImGuiChildFlags_Borders, 0)) {
+      ImVec2 wp, sz;
+      igGetWindowPos(&wp);
+      igGetWindowSize(&sz);
+      if (s_look >= 0) {
+        float d = sz.x / 120.0f * 29.0f;
+        ImVec2 head = {wp.x + sz.x * 0.85f, wp.y + sz.y * 0.42f + sinf((float)nowb * 2.1f) * d * 0.07f};
+        for (int i = 2; i >= 0; --i)
+          ImDrawList_AddCircleFilled(igGetWindowDrawList(), (ImVec2){head.x + i * d * 0.2f, head.y}, d * 0.5f,
+                                     tcol(0.45f, 0.30f, 0.80f, 1.0f), 24);
+        draw_tag_chain(s_look, -4243, 0.0f, d / 29.0f, 1.0f, 0.0f, 0.0f, head.x, head.y, 0.0f, 0.0f, 1.0f);
+        igSetCursorPosY(sz.y - fh * 2.0f);
+        igText("Tag #%d", s_look);
+        bool open = tag_open(s_look) || auth_find(s_look);
+        if (igButton(open ? "Use" : "Unlock", (ImVec2){-1, 0})) {
+          select_tag(s_look);
+          igCloseCurrentPopup();
+        }
+      } else {
+        igTextWrapped("Tap a tag to preview it");
+      }
+    }
+    igEndChild();
     /* footer */
     float bw3 = (av.x - 2 * bst->ItemSpacing.x) / 3.0f;
     igBeginDisabled(s_list_busy);
@@ -2030,62 +2221,43 @@ static void tag_modals(tenv *env) {
     igEndPopup();
   }
 
-  if (s_open_add) {
-    igOpenPopup_Str("Add tag", 0);
-    s_open_add = false;
-  }
-  igSetNextWindowPos(center, ImGuiCond_Always, (ImVec2){0.5f, 0.5f});
-  igSetNextWindowSize((ImVec2){pw, 0}, ImGuiCond_Always);
-  if (igBeginPopupModal("Add tag", NULL, wf)) {
-    igTextWrapped("Type your tag's ID and password to use it, for example: \"!tag 123 password\". "
-                  "A plain ID (or the \"!loadtag ...\" line from the upload page) just downloads "
-                  "the tag so you can see it.");
-    igSetNextItemWidth(-1);
-    igInputTextWithHint("##ntl_add_id", "!tag id password", s_id_buf,
-                        sizeof s_id_buf, 0, NULL, NULL);
-    float bw = (pw - igGetStyle()->WindowPadding.x * 2 - igGetStyle()->ItemSpacing.x) * 0.5f;
-    if (igButton("Add", (ImVec2){bw, 0})) {
-      if (comm_add_by_text(s_id_buf) >= 0) s_id_buf[0] = 0; /* sets its own status */
-      igCloseCurrentPopup();
-    }
-    crystal_sheen();
-    igSameLine(0, -1);
-    if (igButton("Cancel", (ImVec2){bw, 0})) igCloseCurrentPopup();
-    crystal_sheen();
-    igEndPopup();
-  }
-
   if (s_open_pw) {
-    igOpenPopup_Str("Tag password", 0);
+    igOpenPopup_Str("Unlock tag", 0);
     s_open_pw = false;
   }
-  igSetNextWindowPos(center, ImGuiCond_Always, (ImVec2){0.5f, 0.5f});
+  igSetNextWindowPos((ImVec2){center.x, H * 0.5f}, ImGuiCond_Always, (ImVec2){0.5f, 0.5f});
   igSetNextWindowSize((ImVec2){pw, 0}, ImGuiCond_Always);
-  if (igBeginPopupModal("Tag password", NULL, wf)) {
-    igTextWrapped("Tag #%d belongs to its uploader. Enter the password you chose when you "
-                  "uploaded it to use it as your tag.",
-                  s_pw_id);
-    igSetNextItemWidth(-1);
+  if (igBeginPopupModal("Unlock tag", NULL, wf)) {
+    ImGuiStyle *st = igGetStyle();
+    float w = pw - st->WindowPadding.x * 2, half = (w - st->ItemSpacing.x) * 0.5f;
+    igText("Tag ID: %s", s_uid_buf[0] ? s_uid_buf : "-");
+    keypad(s_uid_buf, sizeof s_uid_buf, w);
+    igSetNextItemWidth(w * 0.75f);
     igInputTextWithHint("##ntl_pw", "Password", s_pw_buf, sizeof s_pw_buf,
-                        ImGuiInputTextFlags_Password, NULL, NULL);
-    float bw = (pw - igGetStyle()->WindowPadding.x * 2 - igGetStyle()->ItemSpacing.x) * 0.5f;
-    igBeginDisabled(s_pw_buf[0] == 0);
-    if (igButton("Unlock", (ImVec2){bw, 0})) {
-      md5_hex(s_pw_buf, s_auth_md5);
-      s_auth_id = s_pw_id;
-      s_auth_pending = true;
+                        s_show_pw ? 0 : ImGuiInputTextFlags_Password, NULL, NULL);
+    igSameLine(0, -1);
+    if (igButton(s_show_pw ? "Hide" : "Show", (ImVec2){-1, 0})) s_show_pw = !s_show_pw;
+    if (igCollapsingHeader_TreeNodeFlags("Paste a !loadtag line", 0)) {
+      igSetNextItemWidth(w * 0.75f);
+      igInputText("##ntl_line", s_id_buf, sizeof s_id_buf, 0, NULL, NULL);
+      igSameLine(0, -1);
+      if (igButton("Load", (ImVec2){-1, 0}) && comm_add_by_text(s_id_buf) >= 0) {
+        s_id_buf[0] = 0;
+        igCloseCurrentPopup();
+      }
+    }
+    igBeginDisabled(!s_uid_buf[0]);
+    if (igButton(s_pw_buf[0] ? "Unlock" : "Download", (ImVec2){half, 0})) {
+      unlock_submit();
       s_pw_buf[0] = 0;
-      status_set("Checking password...");
       igCloseCurrentPopup();
     }
-    crystal_sheen();
     igEndDisabled();
     igSameLine(0, -1);
-    if (igButton("Cancel", (ImVec2){bw, 0})) {
+    if (igButton("Cancel", (ImVec2){half, 0})) {
       s_pw_buf[0] = 0;
       igCloseCurrentPopup();
     }
-    crystal_sheen();
     igEndPopup();
   }
 }
@@ -2129,14 +2301,26 @@ void ntl_tags_skin_editor_ui(tenv *env, float x, float y, float w) {
   float rowh = sel_row_h();
   float y1 = y + fh + sp;
   igSetCursorPos((ImVec2){x, y1});
+  igPushStyleColor_Vec4(ImGuiCol_Button, (ImVec4){0.55f, 0.35f, 0.90f, 1.0f});
   if (igButton("Select tag", (ImVec2){w - rowh - spx, rowh})) s_open_big = true;
+  igPopStyleColor(1);
   crystal_sheen();
   igSameLine(0, spx);
   {
     ImVec2 a;
     igGetCursorScreenPos(&a);
     ImVec2 b = {a.x + rowh, a.y + rowh};
-    if (igInvisibleButton("##ntl_sel_box", (ImVec2){rowh, rowh}, 0)) s_open_big = true;
+    float xs = rowh * 0.36f;
+    bool tapped = igInvisibleButton("##ntl_sel_box", (ImVec2){rowh, rowh}, 0);
+    if (tapped) {
+      ImVec2 m = igGetIO_Nil()->MousePos;
+      if (s_sel >= 0 && m.x > b.x - xs && m.y < a.y + xs) { /* the X corner */
+        s_sel = NTL_TAG_NONE;
+        cfg_save();
+        status_set("Tag removed");
+      } else
+        s_open_big = true;
+    }
     bool hot = igIsItemHovered(ImGuiHoveredFlags_None);
     ImDrawList_AddRectFilled(dl, a, b,
                              hot ? tcol(0.30f, 0.20f, 0.50f, 0.75f) : tcol(0.176f, 0.106f, 0.306f, 0.60f),
@@ -2157,24 +2341,23 @@ void ntl_tags_skin_editor_ui(tenv *env, float x, float y, float w) {
     }
   }
 
-  /* ---- buttons: Upload / Add ID / Remove ---- */
+  if (s_sel >= 0) { /* small X on the chosen tag */
+    ImVec2 q;
+    igGetItemRectMax(&q);
+    float c = rowh * 0.14f, cx = q.x - c * 1.3f, cy = q.y - rowh + c * 1.3f;
+    ImDrawList_AddLine(dl, (ImVec2){cx - c * 0.6f, cy - c * 0.6f}, (ImVec2){cx + c * 0.6f, cy + c * 0.6f}, 0xFFFFFFFFu, 2.0f);
+    ImDrawList_AddLine(dl, (ImVec2){cx - c * 0.6f, cy + c * 0.6f}, (ImVec2){cx + c * 0.6f, cy - c * 0.6f}, 0xFFFFFFFFu, 2.0f);
+  }
+
+  /* ---- buttons: Upload / Unlock tag ---- */
   float y3 = y1 + rowh + sp;
   igSetCursorPos((ImVec2){x, y3});
-  float bw = (w - 2 * spx) / 3.0f;
+  float bw = (w - spx) / 2.0f;
   if (igButton("Upload", (ImVec2){bw, 0})) ntl_tags_open_upload_page();
   crystal_sheen();
   igSameLine(0, -1);
-  if (igButton("Add ID", (ImVec2){bw, 0})) s_open_add = true;
+  if (igButton("Unlock tag", (ImVec2){bw, 0})) open_unlock(-1);
   crystal_sheen();
-  igSameLine(0, -1);
-  igBeginDisabled(s_sel < 0);
-  if (igButton("Remove", (ImVec2){bw, 0})) {
-    s_sel = NTL_TAG_NONE;
-    cfg_save();
-    status_set("Tag removed");
-  }
-  crystal_sheen();
-  igEndDisabled();
 
   tag_modals(env);
 }

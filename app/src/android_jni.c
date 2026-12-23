@@ -1297,7 +1297,7 @@ int android_jni_poll_skinio_event(void) {
 
 
 /* ---- blocking HTTPS GET via java.net.HttpURLConnection ------------------ */
-#define AJNI_HTTP_MAX (12 * 1024 * 1024)
+#define AJNI_HTTP_MAX (32 * 1024 * 1024)
 
 static void ajni_http_err(char* err, size_t cap, const char* msg) {
     if (err && cap) snprintf(err, cap, "%s", msg);

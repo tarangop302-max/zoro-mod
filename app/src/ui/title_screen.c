@@ -585,12 +585,15 @@ static void draw_snakey_rain_homepage(tenv* env, float frame_height) {
     igOpenPopup_Str("Snakey Rain Settings", 0);
   crystal_sheen();
 
-  float popup_w = fminf(460.0f, ctx->size[0] - 24.0f);
-  igSetNextWindowSize((ImVec2){popup_w, 0.0f}, ImGuiCond_Appearing);
+  float popup_w = fminf(620.0f, ctx->size[0] - 24.0f);
+  /* Popups auto-resize to their content, and the content stretches to the
+     window, so the width must be locked or it shrinks every frame. */
+  igSetNextWindowPos((ImVec2){ctx->size[0] * 0.5f, ctx->size[1] * 0.5f},
+                     ImGuiCond_Always, (ImVec2){0.5f, 0.5f});
   /* Never taller than the screen; the panel scrolls (thick scrollbar and
      drag-to-scroll) when it does not fit, e.g. on a landscape phone. */
-  igSetNextWindowSizeConstraints((ImVec2){0.0f, 0.0f},
-                                 (ImVec2){100000.0f, ctx->size[1] * 0.92f},
+  igSetNextWindowSizeConstraints((ImVec2){popup_w, 0.0f},
+                                 (ImVec2){popup_w, ctx->size[1] * 0.92f},
                                  NULL, NULL);
   igPushStyleVar_Float(ImGuiStyleVar_ScrollbarSize, 26.0f);
   if (igBeginPopup("Snakey Rain Settings", ImGuiWindowFlags_NoSavedSettings)) {

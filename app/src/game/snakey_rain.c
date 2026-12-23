@@ -13,7 +13,7 @@
 #define SR_HOST "snakeyrain.com"
 #define SR_PORT 8421
 #define SR_VERSION_MAJOR 6
-#define SR_VERSION_MINOR 36
+#define SR_VERSION_MINOR 38
 #define SR_SPAWN_MAX 512
 
 typedef struct sr_writer {
@@ -202,17 +202,24 @@ static void sr_send_character(void) {
   sr_send_writer(&w, false);
 }
 
+/* Pattern tuning sent in the 'T' packet (field 6 is a fixed flag). The
+   server protocol is undocumented, so the fields are numbered, not named. */
+#define SR_TUNE_COUNT 7
+static const int SR_TUNE_DEF[SR_TUNE_COUNT] = {2000, 800, 90, 50, 2000, 45, 1000};
+static const int SR_TUNE_MAX[SR_TUNE_COUNT] = {6000, 3000, 255, 500, 6000, 255, 3000};
+static int sr_tune[SR_TUNE_COUNT] = {2000, 800, 90, 50, 2000, 45, 1000};
+
 static void sr_send_tuning(void) {
   sr_writer w = {0};
   sr_put_u8(&w, 'T');
-  sr_put_u16(&w, 2000);
-  sr_put_u16(&w, 800);
-  sr_put_u8(&w, 90);
-  sr_put_u16(&w, 50);
+  sr_put_u16(&w, (unsigned)sr_tune[0]);
+  sr_put_u16(&w, (unsigned)sr_tune[1]);
+  sr_put_u8(&w, (unsigned)sr_tune[2]);
+  sr_put_u16(&w, (unsigned)sr_tune[3]);
   sr_put_u8(&w, 1);
-  sr_put_u16(&w, 2000);
-  sr_put_u8(&w, 45);
-  sr_put_u16(&w, 1000);
+  sr_put_u16(&w, (unsigned)sr_tune[4]);
+  sr_put_u8(&w, (unsigned)sr_tune[5]);
+  sr_put_u16(&w, (unsigned)sr_tune[6]);
   sr_send_writer(&w, false);
 
   sr_writer evolve = {0};
@@ -1158,7 +1165,7 @@ static void sr_settings_contents(tenv *env, int scroll_idx) {
   /* ---- Account (collapsible, summary in the header) ---- */
   {
     char hdr[96];
-    snprintf(hdr, sizeof hdr, "Account  -  %s##sr_hdr_account",
+    snprintf(hdr, sizeof hdr, "Account  -  %s###sr_hdr_account",
              usrs->snakey_rain_username[0] ? usrs->snakey_rain_username
                                            : "not set");
     if (igCollapsingHeader_TreeNodeFlags(hdr, ImGuiTreeNodeFlags_None)) {
@@ -1198,7 +1205,7 @@ static void sr_settings_contents(tenv *env, int scroll_idx) {
   /* ---- Bot look (collapsible) ---- */
   {
     char hdr[96];
-    snprintf(hdr, sizeof hdr, "Bot look  -  %s##sr_hdr_look",
+    snprintf(hdr, sizeof hdr, "Bot look  -  %s###sr_hdr_look",
              usrs->snakey_rain_bot_name[0] ? usrs->snakey_rain_bot_name
                                            : "default");
     if (igCollapsingHeader_TreeNodeFlags(hdr, ImGuiTreeNodeFlags_None)) {
@@ -1247,6 +1254,32 @@ static void sr_settings_contents(tenv *env, int scroll_idx) {
         sr_commit(env);
       }
     }
+  }
+
+  /* ---- Pattern tuning (collapsible) ---- */
+  if (igCollapsingHeader_TreeNodeFlags("Tornado / pattern tuning##sr_hdr_tune",
+                                       ImGuiTreeNodeFlags_None)) {
+    bool send = false;
+    for (int i = 0; i < SR_TUNE_COUNT; ++i) {
+      char id[24], fmt[32];
+      snprintf(id, sizeof id, "##sr_tune%d", i);
+      snprintf(fmt, sizeof fmt, "Value %d:  %%d", i + 1);
+      igSetNextItemWidth(-1.0f);
+      igSliderInt(id, &sr_tune[i], 0, SR_TUNE_MAX[i], fmt,
+                  ImGuiSliderFlags_AlwaysClamp);
+      if (igIsItemDeactivatedAfterEdit()) send = true;
+    }
+    ImVec2 av;
+    igGetContentRegionAvail(&av);
+    if (igButton("Reset tuning", (ImVec2){av.x, 0.0f})) {
+      memcpy(sr_tune, SR_TUNE_DEF, sizeof sr_tune);
+      send = true;
+    }
+    if (send) sr_send_tuning();
+    igPushStyleColor_Vec4(ImGuiCol_Text, SR_DIM);
+    igTextWrapped("Change one value at a time while bots run to see its "
+                  "effect. Resets when the app restarts.");
+    igPopStyleColor(1);
   }
 
   igEndDisabled();

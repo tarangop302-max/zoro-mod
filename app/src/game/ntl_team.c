@@ -59,6 +59,7 @@ typedef struct {
   char inflight_msg[256];
   char input[256]; bool chat_open; bool players_open;
   char request_path[NTL_URL_MAX]; int last_http_status; bool last_request_ok;
+  bool invalid_keys; /* server refused this auth key: stop asking */
   int consecutive_failures;
   struct { char nick[64], text[256]; double time; unsigned long seq; bool own; } history[NTL_CHAT_HISTORY_MAX];
   int history_count, history_start;
@@ -632,6 +633,7 @@ static void ntl_schedule_retry(double now) {
 }
 
 static void ntl_reset_feed(bool clear_history) {
+  S.invalid_keys = false;
   memset(S.members, 0, sizeof S.members);
   S.count = 0;
   memset(S.seen, 0, sizeof S.seen);
@@ -773,6 +775,12 @@ static bool parse_members(const char *s, size_t len) {
   return own_message_echoed;
 }
 
+/* The reply ntlplay-mt.php sends (with HTTP 200) for bad auth keys, as checked
+   by the NTL extension. */
+static const char NTL_INVALID_REPLY[] =
+    "bClBzw7tTJPV6GQ6gqmVsk5MR5oEclR3T1HcUDJR5FXisgl8L8IYXdTX01ZeF3k9"
+    "Jor0UpxHavkxb73DEDM0SNRf23v0WHKtgJDHv40lWfhIxipG3LOIX0ZEUOtvVSeH";
+
 static void cb(struct mg_connection *c, int ev, void *ev_data) {
   /* Ignore final events from a request that has already timed out or has been
      superseded. This prevents an old close/error event from breaking a newer
@@ -806,6 +814,26 @@ static void cb(struct mg_connection *c, int ev, void *ev_data) {
       if (body) {
         memcpy(body, hm->body.buf, body_len);
         body[body_len] = 0;
+        const char *start = body;
+        while (*start && isspace((unsigned char)*start)) start++;
+        if (!strncmp(start, NTL_INVALID_REPLY, sizeof NTL_INVALID_REPLY - 1)) {
+          free(body);
+          ntl_reset_feed(true);
+          S.invalid_keys = true;
+          S.request_active = false;
+          S.request_conn = NULL;
+          c->is_draining = 1;
+          return;
+        }
+        if (*start != '[') { /* not a member list: not connected */
+          free(body);
+          S.last_request_ok = false;
+          ntl_schedule_retry(now);
+          S.request_active = false;
+          S.request_conn = NULL;
+          c->is_draining = 1;
+          return;
+        }
         bool message_echoed = parse_members(body, body_len);
         free(body);
         S.last_success = now;
@@ -855,6 +883,7 @@ static void ntl_poll_request(tenv *env) {
 
   if (S.request_active) return;
   ntl_sync_active_credentials(us);
+  if (S.invalid_keys) return;
   if (!us->ntl_enabled || strlen(us->ntl_auth_key) < 16 ||
       strlen(us->ntl_team_id) < 16) {
     return;
@@ -1339,6 +1368,22 @@ static void ntl_load_profile(user_settings *us, int index) {
   S.next_poll = 0.0;
 }
 
+static void ntl_leave_team(user_settings *us) {
+  us->ntl_team_id[0] = 0;
+  us->ntl_auth_key[0] = 0;
+  us->ntl_active_team_profile = -1;
+  S.profile_name[0] = 0;
+  ntl_sync_active_credentials(us); /* clears members and chat */
+}
+
+/* Drop the spaces and line breaks that come along with a pasted key. */
+static void ntl_clean_key(char *k) {
+  char *out = k;
+  for (; *k; ++k)
+    if (!isspace((unsigned char)*k)) *out++ = *k;
+  *out = 0;
+}
+
 static int ntl_find_profile(const user_settings *us, const char *name) {
   if (!us || !name || !name[0]) return -1;
   for (int i = 0; i < us->ntl_team_profile_count; ++i)
@@ -1426,7 +1471,7 @@ static bool ntl_creds_ok(const user_settings *us) {
 
 /* 0 = connected (green), 1 = connecting / waiting (amber), 2 = no login (red) */
 static int ntl_status_level(const user_settings *us) {
-  if (!ntl_creds_ok(us)) return 2;
+  if (!ntl_creds_ok(us) || S.invalid_keys) return 2;
   return ntl_feed_is_fresh() ? 0 : 1;
 }
 
@@ -2828,6 +2873,9 @@ void ntl_team_panel(tenv *env) {
   } else if (strlen(us->ntl_auth_key) < 16 || strlen(us->ntl_team_id) < 16) {
     snprintf(status_txt, sizeof status_txt, "Credentials required");
     status_col = (ImVec4){1.0f, 0.35f, 0.35f, 1.0f};
+  } else if (S.invalid_keys) {
+    snprintf(status_txt, sizeof status_txt, "Invalid auth key - not connected");
+    status_col = (ImVec4){1.0f, 0.35f, 0.35f, 1.0f};
   } else {
     double now = mg_millis() / 1000.0;
     bool recently_connected = S.last_success > 0 &&
@@ -2960,6 +3008,8 @@ void ntl_team_panel(tenv *env) {
   static char prof_name[MAX_NTL_TEAM_NAME + 1];
   static char tid_buf[96], key_buf[96];
   static bool seeded = false;
+  static bool show_keys = false;
+  static const char *notice = "";
   if (!seeded) {
     snprintf(prof_name, sizeof prof_name, "%s", S.profile_name);
     snprintf(tid_buf, sizeof tid_buf, "%s", us->ntl_team_id);
@@ -2978,30 +3028,80 @@ void ntl_team_panel(tenv *env) {
                       ImGuiInputTextFlags_None, NULL, NULL);
   igSetNextItemWidth(-1);
   igInputTextWithHint("##ntl_key", "Auth key", key_buf, sizeof key_buf,
-                      ImGuiInputTextFlags_Password, NULL, NULL);
+                      show_keys ? ImGuiInputTextFlags_None
+                                : ImGuiInputTextFlags_Password,
+                      NULL, NULL);
   igSpacing();
-  if (igButton("Save & connect", (ImVec2){-1.0f, igGetFrameHeight() * 1.5f})) {
-    if (!ntl_normalize_profile_name(prof_name))
-      snprintf(prof_name, sizeof prof_name, "My team");
-    int idx = ntl_find_profile(us, prof_name);
-    if (idx < 0 && us->ntl_team_profile_count < MAX_NTL_TEAM_PROFILES)
-      idx = us->ntl_team_profile_count++;
-    if (idx >= 0) {
-      ntl_team_profile *tp = &us->ntl_team_profiles[idx];
-      snprintf(tp->name, sizeof tp->name, "%s", prof_name);
-      snprintf(tp->team_id, sizeof tp->team_id, "%s", tid_buf);
-      snprintf(tp->auth_key, sizeof tp->auth_key, "%s", key_buf);
-      ntl_load_profile(us, idx);
-    } else {
-      snprintf(us->ntl_team_id, sizeof us->ntl_team_id, "%s", tid_buf);
-      snprintf(us->ntl_auth_key, sizeof us->ntl_auth_key, "%s", key_buf);
-      ntl_sync_active_credentials(us);
+  float bh = igGetFrameHeight() * 1.5f;
+  ImVec2 row;
+  igGetContentRegionAvail(&row);
+  float half = (row.x - style->ItemSpacing.x) * 0.5f;
+  bool connect = igButton("Save & connect", (ImVec2){-1.0f, bh});
+  crystal_sheen();
+  bool save_only = igButton("Save keys", (ImVec2){half, bh});
+  igSameLine(0, -1);
+  bool leave = igButton("Leave team", (ImVec2){half, bh});
+  if (igButton(show_keys ? "Hide keys" : "Show keys", (ImVec2){half, bh}))
+    show_keys = !show_keys;
+  igSameLine(0, -1);
+  if (igButton("Show current keys", (ImVec2){half, bh})) {
+    snprintf(prof_name, sizeof prof_name, "%s", S.profile_name);
+    snprintf(tid_buf, sizeof tid_buf, "%s", us->ntl_team_id);
+    snprintf(key_buf, sizeof key_buf, "%s", us->ntl_auth_key);
+    show_keys = true;
+    notice = us->ntl_auth_key[0] ? "" : "You are not in a team.";
+  }
+
+  if (connect || save_only) {
+    ntl_clean_key(tid_buf);
+    ntl_clean_key(key_buf);
+    /* Same as the NTL extension: undo keys pasted into each other's box. */
+    if (!strchr(tid_buf, '-') && strchr(key_buf, '-')) {
+      char t[sizeof tid_buf];
+      memcpy(t, tid_buf, sizeof t);
+      memcpy(tid_buf, key_buf, sizeof tid_buf);
+      memcpy(key_buf, t, sizeof key_buf);
     }
-    us->ntl_enabled = true;
-    S.next_poll = 0.0;
+    if (strlen(tid_buf) < 16 || strlen(key_buf) < 16) {
+      notice = "Not saved: typing error, key too short?";
+    } else {
+      if (!ntl_normalize_profile_name(prof_name))
+        snprintf(prof_name, sizeof prof_name, "My team");
+      int idx = ntl_find_profile(us, prof_name);
+      if (idx < 0 && us->ntl_team_profile_count < MAX_NTL_TEAM_PROFILES)
+        idx = us->ntl_team_profile_count++;
+      if (idx >= 0) {
+        ntl_team_profile *tp = &us->ntl_team_profiles[idx];
+        snprintf(tp->name, sizeof tp->name, "%s", prof_name);
+        snprintf(tp->team_id, sizeof tp->team_id, "%s", tid_buf);
+        snprintf(tp->auth_key, sizeof tp->auth_key, "%s", key_buf);
+        notice = "Saved.";
+      } else {
+        notice = "Saved teams list is full. Delete one first.";
+      }
+      if (connect) {
+        if (idx >= 0) {
+          ntl_load_profile(us, idx);
+        } else {
+          snprintf(us->ntl_team_id, sizeof us->ntl_team_id, "%s", tid_buf);
+          snprintf(us->ntl_auth_key, sizeof us->ntl_auth_key, "%s", key_buf);
+          ntl_sync_active_credentials(us);
+          notice = "Connecting. List full, so not saved.";
+        }
+        us->ntl_enabled = true;
+        S.invalid_keys = false; /* try again, even with the same keys */
+        S.next_poll = 0.0;
+      }
+      save_user_settings(us);
+    }
+  }
+  if (leave) {
+    ntl_leave_team(us);
+    prof_name[0] = tid_buf[0] = key_buf[0] = 0;
+    notice = "You left the team.";
     save_user_settings(us);
   }
-  crystal_sheen();
+  if (notice[0]) igTextWrapped("%s", notice);
 
   if (us->ntl_team_profile_count > 0) {
     igSpacing();
@@ -3022,18 +3122,25 @@ void ntl_team_panel(tenv *env) {
         snprintf(tid_buf, sizeof tid_buf, "%s", us->ntl_team_profiles[i].team_id);
         snprintf(key_buf, sizeof key_buf, "%s", us->ntl_team_profiles[i].auth_key);
         us->ntl_enabled = true;
+        S.invalid_keys = false;
+        S.next_poll = 0.0;
+        notice = "";
         save_user_settings(us);
       }
       if (active) igPopStyleColor(1);
       igSameLine(0, -1);
-      if (igButton("x", (ImVec2){del_w, 0})) del = i;
+      if (igButton("x", (ImVec2){del_w, 0})) del = i; /* delete saved keys */
       igPopID();
     }
     if (del >= 0) {
       for (int j = del + 1; j < us->ntl_team_profile_count; ++j)
         us->ntl_team_profiles[j - 1] = us->ntl_team_profiles[j];
       us->ntl_team_profile_count--;
-      if (us->ntl_active_team_profile == del) us->ntl_active_team_profile = -1;
+      if (us->ntl_active_team_profile == del) {
+        /* Deleting the team in use also leaves it, as in the NTL extension. */
+        ntl_leave_team(us);
+        prof_name[0] = tid_buf[0] = key_buf[0] = 0;
+      }
       else if (us->ntl_active_team_profile > del) us->ntl_active_team_profile--;
       save_user_settings(us);
     }

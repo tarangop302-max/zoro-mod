@@ -22,7 +22,10 @@ import android.util.Log
  * GameActivity.onStart (back in front) or as soon as native reports the
  * run is over (death, disconnect, lobby) via GameActivity.setRunActive(0).
  */
-class BackgroundPlayService : Service() {
+open class BackgroundPlayService : Service() {
+    protected open val gameClass: Class<*> get() = GameActivity::class.java
+    protected open val notificationId: Int get() = NOTIFICATION_ID
+
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -31,9 +34,9 @@ class BackgroundPlayService : Service() {
         runCatching {
             val n = notification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                startForeground(notificationId, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else {
-                startForeground(NOTIFICATION_ID, n)
+                startForeground(notificationId, n)
             }
         }.onFailure { Log.w(TAG, "foreground refused", it) }
         if (wakeLock == null) {
@@ -59,8 +62,8 @@ class BackgroundPlayService : Service() {
                     NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
         }
         val open = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, GameActivity::class.java)
+            this, notificationId,
+            Intent(this, gameClass)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -80,10 +83,14 @@ class BackgroundPlayService : Service() {
         /** A wake lock always has an end: 2 hours. */
         private const val MAX_HOLD_MS = 2L * 60 * 60 * 1000
 
+        private fun serviceFor(context: Context): Class<*> =
+            if (context is GameActivity2) BackgroundPlayService2::class.java
+            else BackgroundPlayService::class.java
+
         @JvmStatic
         fun start(context: Context) {
             runCatching {
-                val i = Intent(context, BackgroundPlayService::class.java)
+                val i = Intent(context, serviceFor(context))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(i)
                 else context.startService(i)
             }.onFailure { Log.w(TAG, "could not start", it) }
@@ -91,7 +98,13 @@ class BackgroundPlayService : Service() {
 
         @JvmStatic
         fun stop(context: Context) {
-            runCatching { context.stopService(Intent(context, BackgroundPlayService::class.java)) }
+            runCatching { context.stopService(Intent(context, serviceFor(context))) }
         }
     }
+}
+
+/** Same service for the second window; lives in that window's process. */
+class BackgroundPlayService2 : BackgroundPlayService() {
+    override val gameClass: Class<*> get() = GameActivity2::class.java
+    override val notificationId: Int get() = 4203
 }

@@ -921,15 +921,9 @@ void redraw(tenv* env) {
         // NTL-style transparent snake body. This applies to textured, solid,
         // and flat render modes instead of only the skinless modes.
         //
-        // In assist mode specifically, the point of this is to see through
-        // enemy bodies -- your own snake should stay fully opaque so it's
-        // never harder to track than anyone else's. Previously this had no
-        // such exclusion and applied to every snake uniformly, including
-        // your own, making it look like it "did nothing" whenever your own
-        // snake was what you were looking at.
-        bool skip_transparency_for_self =
-            mode_index == 1 && o->id == gdata->data.snake_id;
-        float skin_alpha = (mode->transparent_skin && !skip_transparency_for_self)
+        // Normal and Assist behave the same: it covers every snake,
+        // including your own.
+        float skin_alpha = mode->transparent_skin
                                ? usrs->transparent_skin_opacity[mode_index]
                                : 1.0f;
 

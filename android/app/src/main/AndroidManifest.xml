@@ -43,7 +43,7 @@
         android:hardwareAccelerated="true"
         android:appCategory="game"
         android:isGame="true"
-        android:resizeableActivity="false">
+        android:resizeableActivity="true">
 
         <!-- AdMob App ID -->
         <meta-data
@@ -83,12 +83,33 @@
         <activity
             android:name=".GameActivity"
             android:label="JSR Vlither"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboardHidden|keyboard|navigation"
             android:screenOrientation="sensorLandscape"
             android:immersive="true"
+            android:launchMode="singleTask"
             android:exported="false"
-            android:resizeableActivity="false"
+            android:resizeableActivity="true"
             android:taskAffinity="${applicationId}.game1"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+
+            <!-- Tell NativeActivity which .so to load -->
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="vlither" />
+        </activity>
+
+        <!-- Second window (PLAY 2), in a separate process -->
+        <activity
+            android:name=".GameActivity2"
+            android:label="JSR Vlither 2"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboardHidden|keyboard|navigation"
+            android:screenOrientation="sensorLandscape"
+            android:immersive="true"
+            android:launchMode="singleTask"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:taskAffinity="${applicationId}.game2"
+            android:process=":game2"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
 
             <!-- Tell NativeActivity which .so to load -->
@@ -111,6 +132,16 @@
              live run continues in the background (BackgroundPlayService.kt). -->
         <service
             android:name=".BackgroundPlayService"
+            android:foregroundServiceType="specialUse"
+            android:exported="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a live online game run connected while the app is in the background" />
+        </service>
+
+        <service
+            android:name=".BackgroundPlayService2"
+            android:process=":game2"
             android:foregroundServiceType="specialUse"
             android:exported="false">
             <property

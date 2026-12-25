@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <thermite.h>
+#include <unistd.h>
 
 #ifdef ANDROID
 #include "../android_path.h"
@@ -240,8 +241,8 @@ void user_settings_default(user_settings* usr_settings) {
     usr_settings->key_btns[i].opacity  = 0.85f;
   }
 
-  usr_settings->transparent_skin_opacity[0] = 0.35f;
-  usr_settings->transparent_skin_opacity[1] = 0.35f;
+  usr_settings->transparent_skin_opacity[0] = 0.80f;
+  usr_settings->transparent_skin_opacity[1] = 0.80f;
   usr_settings->minimap_drag_enabled = false;
   usr_settings->fps_limit = 0;
   usr_settings->performance_mode = false;
@@ -422,28 +423,52 @@ void user_settings_default(user_settings* usr_settings) {
            PLAYER_ID_DEFAULT_SERVERS);
 }
 
-void write_default_settings(user_settings* usr_settings) {
-  user_settings_default(usr_settings);
-
+/* True only on the first start after the 80% default was introduced. The
+   marker file makes later manual changes stick. */
+static bool take_opacity80_upgrade(void) {
+  const char* name = "opacity80.done";
+  char path[512];
 #ifdef ANDROID
-  char _settings_path[512];
-#endif
-  FILE* f = OPEN_SETTINGS_FILE("wb");
-  if (f == NULL) {
-
-#ifdef ANDROID
-    return;
+  android_build_path(path, sizeof(path), name);
 #else
-    printf("Error creating settings file.");
-    exit(-1);
+  snprintf(path, sizeof(path), "%s", name);
 #endif
+  FILE* f = fopen(path, "rb");
+  if (f != NULL) {
+    fclose(f);
+    return false;
   }
-
-  fwrite(usr_settings, sizeof(user_settings), 1, f);
+  f = fopen(path, "wb");
+  if (f == NULL) return false;
   fclose(f);
+  return true;
 }
 
+/* Two game windows share user.dat: write a private temp file, then rename it,
+   so the other window never reads a half-written one. */
+static void store_settings(const user_settings* usr_settings) {
+  char path[512], tmp[560];
+#ifdef ANDROID
+  android_build_path(path, sizeof(path), USER_SETTINGS_FILE);
+#else
+  snprintf(path, sizeof(path), "%s", USER_SETTINGS_FILE);
+#endif
+  snprintf(tmp, sizeof(tmp), "%s.%d.tmp", path, (int)getpid());
+  FILE* f = fopen(tmp, "wb");
+  if (f == NULL) return;
+  bool ok = fwrite(usr_settings, sizeof(user_settings), 1, f) == 1;
+  ok = fclose(f) == 0 && ok;
+  if (!ok || rename(tmp, path) != 0) remove(tmp);
+}
+
+void write_default_settings(user_settings* usr_settings) {
+  user_settings_default(usr_settings);
+  store_settings(usr_settings);
+}
+
+
 void read_user_settings(user_settings* usr_settings) {
+  const bool opacity_upgrade = take_opacity80_upgrade();
 #ifdef ANDROID
   char _settings_path[512];
 #endif
@@ -713,17 +738,12 @@ void read_user_settings(user_settings* usr_settings) {
         loaded.modes[i].render_mode >= NUM_RENDER_MODES)
       loaded.modes[i].render_mode = (i == 1) ? RENDER_MODE_SOLID : RENDER_MODE_TEXTURE;
     loaded.food_glow[i] = loaded.food_glow[i] ? true : false;
-    /* Assist mode's Flat render mode allows a 0% floor (see settings.c);
-       every other mode/render-mode combination keeps the 15% floor. */
-    float opacity_floor = (i == 1 && loaded.modes[i].render_mode == 2)
-                               ? 0.0f
-                               : 0.15f;
     /* Keep what the player chose: only a corrupt value goes back to the
        default; an out-of-range one is clamped to the nearest allowed value. */
     if (!isfinite(loaded.transparent_skin_opacity[i]))
-      loaded.transparent_skin_opacity[i] = 0.35f;
-    else if (loaded.transparent_skin_opacity[i] < opacity_floor)
-      loaded.transparent_skin_opacity[i] = opacity_floor;
+      loaded.transparent_skin_opacity[i] = 0.80f;
+    else if (loaded.transparent_skin_opacity[i] < 0.15f)
+      loaded.transparent_skin_opacity[i] = 0.15f;
     else if (loaded.transparent_skin_opacity[i] > 0.85f)
       loaded.transparent_skin_opacity[i] = 0.85f;
   }
@@ -1192,6 +1212,11 @@ void read_user_settings(user_settings* usr_settings) {
   if (loaded.lb_arrow_hold > LB_ARROW_HOLD_MAX)
     loaded.lb_arrow_hold = LB_ARROW_HOLD_MAX;
 
+  if (opacity_upgrade) {
+    loaded.transparent_skin_opacity[0] = 0.80f;
+    loaded.transparent_skin_opacity[1] = 0.80f;
+  }
+
   *usr_settings = loaded;
 }
 
@@ -1304,22 +1329,7 @@ void hud_theme_apply(user_settings* s, int idx) {
 }
 
 void save_user_settings(user_settings* usr_settings) {
-#ifdef ANDROID
-  char _settings_path[512];
-#endif
-  FILE* f = OPEN_SETTINGS_FILE("wb");
-  if (f == NULL) {
-
-#ifdef ANDROID
-    return;
-#else
-    printf("Error saving settings.");
-    exit(-1);
-#endif
-  }
-
-  fwrite(usr_settings, sizeof(user_settings), 1, f);
-  fclose(f);
+  store_settings(usr_settings);
 }
 
 bool user_settings_add_saved_name(user_settings* usr_settings, const char* name) {

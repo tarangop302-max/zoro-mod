@@ -208,7 +208,6 @@ static void handle_app_cmd(struct android_app* app, int32_t cmd) {
             break;
 
         case APP_CMD_WINDOW_RESIZED:
-        case APP_CMD_CONTENT_RECT_CHANGED: /* popup window dragged bigger/smaller */
         case APP_CMD_CONFIG_CHANGED:
             if (app->window) {
                 int old_w = wnd->size[0];

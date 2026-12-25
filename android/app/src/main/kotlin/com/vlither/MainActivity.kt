@@ -827,21 +827,12 @@ class MainActivity : Activity() {
         layoutUpdate.addView(btnLater)
 
         btnPlay = styledButton(
-            "▶  PLAY 1", 18f,
+            "▶  PLAY", 18f,
             0xFF7C4DFF.toInt(), 0xFF5B2DDB.toInt(), Color.WHITE, 16
         ).apply {
             setPadding(dp(20), dp(14), dp(20), dp(14))
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16)
-            setOnClickListener { launchGame(GameActivity::class.java) }
-        }
-
-        val btnPlay2 = styledButton(
-            "▶  PLAY 2", 18f,
-            0xFF2E86DE.toInt(), 0xFF1B5FA8.toInt(), Color.WHITE, 16
-        ).apply {
-            setPadding(dp(20), dp(14), dp(20), dp(14))
-            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(10)
-            setOnClickListener { launchGame(GameActivity2::class.java) }
+            setOnClickListener { launchGame() }
         }
 
         btnChangelog = TextView(this).apply {
@@ -858,7 +849,6 @@ class MainActivity : Activity() {
         card.addView(tvStatus)
         card.addView(layoutUpdate)
         card.addView(btnPlay)
-        card.addView(btnPlay2)
         card.addView(btnChangelog)
 
         setContentView(scroll)
@@ -868,11 +858,10 @@ class MainActivity : Activity() {
     // Start game directly
     // ─────────────────────────────────────────────────────────────
 
-    private fun launchGame(target: Class<out GameActivity>) {
+    private fun launchGame() {
         try {
-            // Each window is its own task, so the phone can pop it up on its own.
-            val intent = Intent(this, target)
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = Intent(this, GameActivity::class.java)
+            intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             startActivity(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to launch GameActivity: ${e.message}")
